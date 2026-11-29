@@ -169,15 +169,8 @@ private struct PodcastEpisodesView: View {
                     .id(episode.identity)
             }
             if episodes.isEmpty {
-                if !visible || store.isLoading || store.isRechecking {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("Loading episodes…")
-                    }
-                    .font(.sans(.subheadline))
-                    .foregroundStyle(PodcstPalette.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 30)
+                if !visible || !store.loadFailed && (store.isLoading || store.isRechecking) {
+                    PodcastEpisodeSkeletons(showsSummary: wide, preparing: visible && store.freshness?.content == .missing)
                 } else if !store.loadFailed {
                     Text(query.search.isEmpty ? "No episodes available." : "No episodes match your search.")
                         .foregroundStyle(PodcstPalette.secondary)
@@ -207,6 +200,51 @@ private struct PodcastEpisodesView: View {
             }
         }
         .scrollTargetLayout()
+    }
+}
+
+private struct PodcastEpisodeSkeletons: View {
+    let showsSummary: Bool
+    let preparing: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<4) { index in
+                PodcastEpisodeSkeletonRow(showsSummary: showsSummary, titleInset: index.isMultiple(of: 2) ? 36 : 68)
+            }
+        }
+        .foregroundStyle(PodcstPalette.rule)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(preparing ? Text("Preparing episodes…") : Text("Loading episodes…"))
+    }
+}
+
+private struct PodcastEpisodeSkeletonRow: View {
+    let showsSummary: Bool
+    let titleInset: CGFloat
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 3).frame(width: 24, height: 8)
+                RoundedRectangle(cornerRadius: 3).frame(width: 26, height: 18)
+            }
+            .frame(width: 40)
+            VStack(alignment: .leading, spacing: 8) {
+                RoundedRectangle(cornerRadius: 3).frame(height: 14)
+                RoundedRectangle(cornerRadius: 3)
+                    .frame(height: 14)
+                    .padding(.trailing, titleInset)
+                if showsSummary {
+                    RoundedRectangle(cornerRadius: 3).frame(height: 8)
+                }
+                RoundedRectangle(cornerRadius: 3).frame(width: 56, height: 8)
+            }
+            Circle().frame(width: 34, height: 34)
+        }
+        .padding(.vertical, 12)
+        .hairline()
     }
 }
 
