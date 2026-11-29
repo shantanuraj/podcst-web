@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,8 +67,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -365,6 +371,12 @@ private fun LazyListScope.episodes(
     onOpenPodcast: (Podcast) -> Unit,
 ) {
     val related = state.related.takeIf { sidebarWidth != null }.orEmpty()
+    val loadingLabel = when {
+        state.episodes.isNotEmpty() || state.pageFailed || state.episodeNotice == EpisodeNotice.Unavailable -> null
+        state.episodeNotice == EpisodeNotice.Preparing -> R.string.episodes_preparing
+        state.loadingMore || state.load in listOf(LoadState.Loading, LoadState.Refreshing) -> R.string.episodes_loading
+        else -> null
+    }
     item(key = "episodes-header") {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Box(Modifier.weight(1f)) { EpisodesHeader(state, query, viewModel) }
@@ -383,14 +395,15 @@ private fun LazyListScope.episodes(
         }
     }
     items(
-        count = maxOf(state.episodes.size, related.size, 1),
-        key = { index -> state.episodes.getOrNull(index)?.identity?.value ?: if (index == 0) "empty" else "related-$index" },
+        count = maxOf(state.episodes.size, related.size, if (loadingLabel != null) 4 else 1),
+        key = { index -> state.episodes.getOrNull(index)?.identity?.value ?: if (loadingLabel != null && index < 4) "loading-$index" else if (index == 0) "empty" else "related-$index" },
         contentType = { "episode" },
     ) { index ->
         Row(Modifier.fillMaxWidth().animateItem(), verticalAlignment = Alignment.Top) {
             Box(Modifier.weight(1f)) {
                 val episode = state.episodes.getOrNull(index)
                 if (episode != null) DatedEpisodeRow(state.marks.row(episode), actions, showDescription = wide)
+                else if (loadingLabel != null && index < 4) EpisodeSkeleton(index, wide, loadingLabel.takeIf { index == 0 })
                 else if (index == 0) EmptyEpisodes(state, query, viewModel::retry)
             }
             if (sidebarWidth != null) {
@@ -459,15 +472,47 @@ private fun RelatedPodcast(podcast: Podcast?, onOpen: (Podcast) -> Unit) {
 private fun EmptyEpisodes(state: PodcastScreenState, query: String, onRetry: () -> Unit) {
     when {
         state.pageFailed -> EpisodeUnavailable(state, onRetry)
-        state.episodeNotice == EpisodeNotice.Preparing -> Message(stringResource(R.string.episodes_preparing))
         state.episodeNotice == EpisodeNotice.Unavailable -> EpisodeUnavailable(state, onRetry)
-        state.loadingMore || state.load in listOf(LoadState.Loading, LoadState.Refreshing) ->
-            Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(24.dp), color = Podcst.colors.accent, strokeWidth = 2.dp)
-            }
         query.isNotBlank() -> Message(stringResource(R.string.no_matches, query.trim()))
         state.episodes.isEmpty() && state.load == LoadState.Loaded && state.podcast.freshness?.content != FeedFreshness.Content.missing -> Message(stringResource(R.string.no_episodes))
     }
+}
+
+@Composable
+private fun EpisodeSkeleton(index: Int, showDescription: Boolean, labelResource: Int?) {
+    val colors = Podcst.colors
+    val label = labelResource?.let { stringResource(it) }
+    Row(
+        Modifier.fillMaxWidth()
+            .clearAndSetSemantics {
+                if (label != null) {
+                    contentDescription = label
+                    liveRegion = LiveRegionMode.Polite
+                    progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                }
+            }
+            .drawBehind { drawLine(colors.rule, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) }
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column(Modifier.width(40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SkeletonBlock(Modifier.width(24.dp).height(8.dp))
+            SkeletonBlock(Modifier.width(24.dp).height(22.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SkeletonBlock(Modifier.fillMaxWidth(if (index % 2 == 0) 0.9f else 0.75f).height(14.dp))
+            SkeletonBlock(Modifier.fillMaxWidth(if (index % 2 == 0) 0.6f else 0.85f).height(14.dp))
+            if (showDescription) SkeletonBlock(Modifier.fillMaxWidth().height(10.dp))
+            SkeletonBlock(Modifier.width(64.dp).height(9.dp))
+        }
+        Box(Modifier.size(34.dp).background(colors.inkTint, CircleShape))
+    }
+}
+
+@Composable
+private fun SkeletonBlock(modifier: Modifier) {
+    Box(modifier.background(Podcst.colors.inkTint, RoundedCornerShape(3.dp)))
 }
 
 @Composable
@@ -486,7 +531,7 @@ private fun EpisodesHeader(state: PodcastScreenState, query: String, viewModel: 
             ) {
                 Text(pluralStringResource(R.plurals.episode_count, state.count, state.count), style = Podcst.type.caption, color = colors.tertiary, modifier = Modifier.weight(1f))
                 if (wide && filterable) FilterField(query, viewModel::filter, Modifier.width(280.dp))
-                if (state.load == LoadState.Loading) CircularProgressIndicator(Modifier.size(14.dp), color = colors.tertiary, strokeWidth = 1.5.dp)
+                if (state.load == LoadState.Loading && state.episodes.isNotEmpty()) CircularProgressIndicator(Modifier.size(14.dp), color = colors.tertiary, strokeWidth = 1.5.dp)
                 Box {
                     Row(
                         Modifier
