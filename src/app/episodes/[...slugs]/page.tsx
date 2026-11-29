@@ -17,7 +17,9 @@ import { formatSecondsToTimestamp } from '@/shared/player/formatTime';
 import { type Moment, parseMoment } from '@/shared/share-link';
 import { EpisodeInfo } from '@/ui/EpisodeInfo/EpisodeInfo';
 import { PaginatedEpisodesList } from '@/ui/EpisodesList';
+import { EpisodeRowsLoading } from '@/ui/EpisodesList/EpisodeRowsLoading';
 import { EpisodesHydration } from '@/ui/EpisodesList/EpisodesHydration';
+import listStyles from '@/ui/EpisodesList/PaginatedEpisodesList.module.css';
 import { PodcastInfo } from '@/ui/PodcastInfo/PodcastInfo';
 import podcastStyles from '@/ui/PodcastInfo/PodcastInfo.module.css';
 import { Related } from '@/ui/PodcastInfo/Related';
@@ -284,29 +286,8 @@ export default async function Page(props: {
       return <EpisodesNotFound type="podcast" />;
     }
 
-    if (initialEpisodes.episodes.length === 0) {
-      return (
-        <AccountContent
-          scope={userId}
-          resource={parsed.podcastId}
-          privateContent={!!podcast.isPrivate}
-        >
-          <EpisodesHydration
-            scope={userId}
-            podcastId={parsed.podcastId}
-            initialData={initialEpisodes}
-          >
-            <FeedRefresh
-              podcastId={parsed.podcastId}
-              empty
-              initialFreshness={initialEpisodes.freshness}
-            />
-            <PodcastInfo podcast={podcast} episodes={[]} />
-          </EpisodesHydration>
-        </AccountContent>
-      );
-    }
-
+    const empty = initialEpisodes.episodes.length === 0;
+    const { t } = await translations();
     const url = `${baseUrl}/episodes/${parsed.podcastId}`;
     const schemaData = { ...podcast, episodes: initialEpisodes.episodes };
 
@@ -316,11 +297,13 @@ export default async function Page(props: {
         resource={parsed.podcastId}
         privateContent={!!podcast.isPrivate}
       >
-        <FeedRefresh
-          podcastId={parsed.podcastId}
-          initialFreshness={initialEpisodes.freshness}
-        />
-        {!podcast.isPrivate && (
+        {!empty && (
+          <FeedRefresh
+            podcastId={parsed.podcastId}
+            initialFreshness={initialEpisodes.freshness}
+          />
+        )}
+        {!empty && !podcast.isPrivate && (
           <PodcastSeriesSchema podcast={schemaData} url={url} />
         )}
         <EpisodesHydration
@@ -330,7 +313,24 @@ export default async function Page(props: {
         >
           <PodcastInfo podcast={podcast} episodes={initialEpisodes.episodes} />
           <div className={podcastStyles.body}>
-            <PaginatedEpisodesList podcast={podcast} />
+            {empty ? (
+              <section className={listStyles.episodes}>
+                <div className={listStyles.head}>
+                  <h2 className={listStyles.heading}>
+                    {t('podcast.episodes')}
+                  </h2>
+                </div>
+                <FeedRefresh
+                  podcastId={parsed.podcastId}
+                  empty
+                  initialFreshness={initialEpisodes.freshness}
+                >
+                  <EpisodeRowsLoading />
+                </FeedRefresh>
+              </section>
+            ) : (
+              <PaginatedEpisodesList podcast={podcast} />
+            )}
             <Related podcastId={podcast.id} />
           </div>
         </EpisodesHydration>

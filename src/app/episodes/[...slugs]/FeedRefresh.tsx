@@ -2,21 +2,24 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { ApiError } from '@/data/api';
 import { feedRefreshOptions } from '@/data/feed-refresh';
 import { useAccountSession } from '@/shared/auth/AccountBoundary';
 import { type FeedFreshness, feedRecheckDelay } from '@/shared/feed-contract';
 import { Button } from '@/ui/Button';
+import styles from '@/ui/EpisodesList/PaginatedEpisodesList.module.css';
 
 export function FeedRefresh({
   podcastId,
   empty = false,
   initialFreshness,
+  children,
 }: {
   podcastId: string;
   empty?: boolean;
   initialFreshness?: FeedFreshness;
+  children?: ReactNode;
 }) {
   const router = useRouter();
   const session = useAccountSession();
@@ -53,26 +56,38 @@ export function FeedRefresh({
   const automatic =
     query.data &&
     feedRecheckDelay(freshness, query.data.startedAt, now) !== false;
+  const loading =
+    !query.isError &&
+    freshness?.state !== 'backoff' &&
+    (query.isPending ||
+      (freshness?.state === 'pending' && (automatic || query.isFetching)));
   return (
-    <div role="status" aria-live="polite">
-      <p>
-        {freshness?.state === 'pending'
-          ? 'Preparing episodes…'
-          : freshness?.state === 'backoff'
-            ? 'Episodes are temporarily unavailable. Try again shortly.'
-            : query.isPending
-              ? 'Loading episodes…'
-              : 'Episodes could not be loaded.'}
-      </p>
-      {!automatic && !query.isFetching && (
-        <Button
-          type="button"
-          disabled={retryAt > now}
-          onClick={() => retry(Date.now())}
-        >
-          Retry
-        </Button>
-      )}
-    </div>
+    <>
+      <div
+        role="status"
+        aria-live="polite"
+        className={children ? (loading ? 'sr-only' : styles.status) : undefined}
+      >
+        <p>
+          {freshness?.state === 'pending'
+            ? 'Preparing episodes…'
+            : freshness?.state === 'backoff'
+              ? 'Episodes are temporarily unavailable. Try again shortly.'
+              : query.isPending
+                ? 'Loading episodes…'
+                : 'Episodes could not be loaded.'}
+        </p>
+        {!loading && !automatic && !query.isFetching && (
+          <Button
+            type="button"
+            disabled={retryAt > now}
+            onClick={() => retry(Date.now())}
+          >
+            Retry
+          </Button>
+        )}
+      </div>
+      {loading && children && <div aria-busy="true">{children}</div>}
+    </>
   );
 }

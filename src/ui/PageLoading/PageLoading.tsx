@@ -1,7 +1,7 @@
 'use client';
 
 import { useTranslation } from '@/shared/i18n';
-import rowStyles from '@/ui/EpisodesList/EpisodeRow.module.css';
+import { EpisodeRowsLoading } from '@/ui/EpisodesList/EpisodeRowsLoading';
 import listStyles from '@/ui/EpisodesList/PaginatedEpisodesList.module.css';
 import podcastStyles from '@/ui/PodcastInfo/PodcastInfo.module.css';
 import relatedStyles from '@/ui/PodcastInfo/Related.module.css';
@@ -65,36 +65,7 @@ export function PodcastLoading() {
               <span className={`${listStyles.control} ${styles.control}`} />
             </div>
           </div>
-          <ul>
-            {rows(6).map((index) => (
-              <li className={rowStyles.row} key={index}>
-                <div className={rowStyles.date}>
-                  <span className={rowStyles.month}>
-                    <span className={`${styles.bar} ${styles.month}`} />
-                  </span>
-                  <span className={rowStyles.day}>
-                    <span className={`${styles.bar} ${styles.day}`} />
-                  </span>
-                </div>
-                <div className={rowStyles.text}>
-                  <div className={rowStyles.title}>
-                    <span className={`${styles.bar} ${styles.short}`} />
-                  </div>
-                  <div className={rowStyles.summary}>
-                    <span className={styles.bar} />
-                  </div>
-                </div>
-                <div className={rowStyles.status}>
-                  <span className={`${styles.bar} ${styles.duration}`} />
-                </div>
-                <div className={rowStyles.actions}>
-                  <span className={styles.star} />
-                  <span className={rowStyles.queue} />
-                  <span className={`${rowStyles.play} ${styles.fill}`} />
-                </div>
-              </li>
-            ))}
-          </ul>
+          <EpisodeRowsLoading />
         </div>
         <div className={relatedStyles.related}>
           <div className={relatedStyles.eyebrow}>

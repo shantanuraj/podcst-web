@@ -7,6 +7,7 @@ import { feedRefreshOptions } from '@/data/feed-refresh';
 import { AccountContext } from '@/shared/auth/AccountBoundary';
 import { AccountSession } from '@/shared/auth/account-session';
 import type { FeedFreshness } from '@/shared/feed-contract';
+import { EpisodeRowsLoading } from '@/ui/EpisodesList/EpisodeRowsLoading';
 import { FeedRefresh } from './FeedRefresh';
 
 const now = 1_750_000_000_000;
@@ -40,7 +41,11 @@ function fixture(freshness?: FeedFreshness, startedAt = now) {
       freshness,
       startedAt,
     });
-  const render = (empty = false, initialFreshness?: FeedFreshness) =>
+  const render = (
+    empty = false,
+    initialFreshness?: FeedFreshness,
+    withEpisodes = false,
+  ) =>
     renderToStaticMarkup(
       <AppRouterContext.Provider
         value={{
@@ -59,7 +64,9 @@ function fixture(freshness?: FeedFreshness, startedAt = now) {
               podcastId="152"
               empty={empty}
               initialFreshness={initialFreshness}
-            />
+            >
+              {withEpisodes && <EpisodeRowsLoading />}
+            </FeedRefresh>
           </AccountContext.Provider>
         </QueryClientProvider>
       </AppRouterContext.Provider>,
@@ -93,28 +100,54 @@ test('a failed refresh stays quiet with usable episodes and offers retry without
       ApiError,
     );
     expect(f.render()).toBe('');
-    const markup = f.render(true);
+    const markup = f.render(true, undefined, true);
     expect(markup).toContain('Episodes could not be loaded.');
     expect(markup).toContain('>Retry</button>');
     expect(markup).not.toContain('disabled=""');
+    expect(markup).not.toContain('aria-busy="true"');
+    expect(markup).not.toContain('<ul');
     expect(fetcher).toHaveBeenCalledTimes(1);
   } finally {
     fetcher.mockRestore();
   }
 });
 
-test('missing episodes show preparation while automatic rechecks can still run', () => {
+test('missing episodes show skeleton rows and announce loading while rechecks can run', () => {
   const f = fixture(freshness('pending', 'missing', now + 5000));
-  const markup = f.render(true);
+  const markup = f.render(true, undefined, true);
   expect(markup).toContain('role="status" aria-live="polite"');
+  expect(markup).toContain('class="sr-only"');
   expect(markup).toContain('Preparing episodes…');
+  expect(markup).toContain('aria-busy="true"');
+  expect(markup).toContain('<ul aria-hidden="true">');
   expect(markup).not.toContain('>Retry</button>');
 });
 
 test('missing episodes retain loading feedback before the first refresh response', () => {
   const f = fixture();
   expect(f.render()).toBe('');
-  expect(f.render(true)).toContain('Loading episodes…');
+  const markup = f.render(true, undefined, true);
+  expect(markup).toContain('Loading episodes…');
+  expect(markup).toContain('class="sr-only"');
+  expect(markup).toContain('<ul aria-hidden="true">');
+  expect(markup).not.toContain('<button');
+});
+
+test('server-provided pending freshness renders skeleton rows before hydration', () => {
+  const markup = fixture().render(
+    true,
+    freshness('pending', 'missing', now + 5000),
+    true,
+  );
+  expect(markup).toContain('Preparing episodes…');
+  expect(markup).toContain('<ul aria-hidden="true">');
+  expect(markup).not.toContain('<button');
+});
+
+test('a successfully indexed empty feed has no loading feedback or placeholders', () => {
+  const ready = freshness('fresh');
+  expect(fixture().render(true, ready, true)).toBe('');
+  expect(fixture(ready).render(true, undefined, true)).toBe('');
 });
 
 test.each([
@@ -122,18 +155,22 @@ test.each([
   ['after', now - 1000, false],
 ] as const)('missing episodes honor retry advice %s its deadline', (_when, retryAt, disabled) => {
   const f = fixture(freshness('backoff', 'missing', retryAt), now - 120_000);
-  const markup = f.render(true);
+  const markup = f.render(true, undefined, true);
   expect(markup).toContain(
     'Episodes are temporarily unavailable. Try again shortly.',
   );
   expect(markup).toContain('>Retry</button>');
   expect(markup.includes('disabled=""')).toBe(disabled);
+  expect(markup).not.toContain('class="sr-only"');
+  expect(markup).not.toContain('<ul');
 });
 
 test('missing episodes allow retry once automatic preparation rechecks have expired', () => {
   const f = fixture(freshness('pending', 'missing'), now - 120_000);
-  const markup = f.render(true);
+  const markup = f.render(true, undefined, true);
   expect(markup).toContain('Preparing episodes…');
   expect(markup).toContain('>Retry</button>');
   expect(markup).not.toContain('disabled=""');
+  expect(markup).not.toContain('class="sr-only"');
+  expect(markup).not.toContain('<ul');
 });
