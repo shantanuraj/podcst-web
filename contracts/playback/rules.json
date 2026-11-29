@@ -11,6 +11,13 @@
   "progress": {
     "periodicPlayingSeconds": 30
   },
+  "resume": {
+    "rewind": [
+      { "pausedSeconds": 300, "seconds": 10 },
+      { "pausedSeconds": 3600, "seconds": 15 },
+      { "pausedSeconds": 86400, "seconds": 30 }
+    ]
+  },
   "completion": {
     "ended": true,
     "markedPlayed": true,
@@ -30,7 +37,10 @@
   "guestRefreshMinimumIntervalSeconds": null,
   "media": {
     "transientCacheQuotaBytes": 536870912,
-    "maximumMediaBytes": 4294967296
+    "maximumMediaBytes": 4294967296,
+    "minimumDownloadBytes": 10240,
+    "minimumTextDownloadBytes": 153600,
+    "userAgent": "Podcst/{version} (+https://www.podcst.app; {platform})"
   },
   "artwork": {
     "variantHost": "assets.podcst.app",

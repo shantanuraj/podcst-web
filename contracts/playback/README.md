@@ -10,6 +10,27 @@ These files hold the playback rules and behavioural vectors replayed by both nat
 | `shownotes.json` | Chapter and timestamp parsing | `Core/ShowNotes.swift` |
 | `releases.json` | New Releases selection and day sections | `LibraryStore.newReleases`, `ReleaseSection.swift` |
 
+## `rules.json`
+
+### `resume.rewind`
+
+Resuming the current episode from the position where it was paused or stopped
+starts earlier by the `seconds` of the last step whose `pausedSeconds` is at
+most the wall-clock time since that pause, clamped at zero. Steps are ascending;
+a shorter pause, an unknown pause time or a clock that moved backwards rewinds
+nothing. The pause time survives relaunch with the saved queue. Seeking,
+changing episode, restoring another position or resuming clears it, so each
+pause rewinds at most once. Clips never rewind.
+
+### `media` downloads and user agent
+
+A completed download is rejected, and nothing is kept, when its size is below
+`minimumDownloadBytes`, or below `minimumTextDownloadBytes` with a `text/*`
+content type: error and captive-portal pages are not audio.
+
+Every request for publisher audio carries `userAgent`, with `{version}` the
+app's marketing version and `{platform}` either `iOS` or `Android`.
+
 ## `queue.json`
 
 Each case has `initial`, `steps` and `expected`. Episodes are identity strings; two episodes are the same episode when their strings are equal. `current` is the index into `queue` and is 0 for an empty queue. `active` is iOS `isActive`: a current episode exists and the session is not idle.
