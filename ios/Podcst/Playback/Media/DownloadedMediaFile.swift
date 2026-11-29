@@ -2,6 +2,8 @@ import Foundation
 
 enum DownloadedMediaFile {
     static let maximumBytes: Int64 = 4 * 1024 * 1024 * 1024
+    static let minimumBytes: Int64 = 10 * 1024
+    static let minimumTextBytes: Int64 = 150 * 1024
 
     static func manifest(in directory: URL) -> MediaManifest? {
         let manifest = HTTPMediaByteSource.readManifest(directory: directory)
@@ -24,7 +26,8 @@ enum DownloadedMediaFile {
         catch { throw MediaFailure.storageUnavailable }
         guard attributes[.type] as? FileAttributeType == .typeRegular,
               let size = (attributes[.size] as? NSNumber)?.int64Value,
-              size > 0, size <= maximumBytes else { throw MediaFailure.invalidResponse }
+              size >= (response.mimeType?.lowercased().hasPrefix("text/") == true ? minimumTextBytes : minimumBytes),
+              size <= maximumBytes else { throw MediaFailure.invalidResponse }
         let lengthHeader = response.value(forHTTPHeaderField: "Content-Length")
         let length = lengthHeader.flatMap { integer($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         if lengthHeader != nil, length == nil { throw MediaFailure.invalidResponse }

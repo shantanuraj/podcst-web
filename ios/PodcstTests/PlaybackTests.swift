@@ -1070,6 +1070,133 @@ final class PlaybackTests: XCTestCase {
         XCTAssertFalse(transport.hasSource)
     }
 
+    func testResumeOfALoadedEpisodeRewindsByTheLongestElapsedPauseStep() {
+        for (paused, start, expected) in [(299.0, 100.0, 100.0), (300, 100, 90), (3599, 100, 90), (3600, 100, 85), (86399, 100, 85), (86400, 100, 70), (864_000, 100, 70), (300, 4, 0)] {
+            let transport = FakePlaybackTransport()
+            let wall = FakePlaybackClock()
+            let controller = makeController(transport: transport, wall: wall)
+            controller.play(episode(guid: "first"), at: start)
+            transport.becomeReady(duration: 600)
+            controller.pause()
+            wall.advance(by: paused)
+            controller.resume()
+
+            XCTAssertEqual(controller.currentTime, expected, "\(paused)")
+            XCTAssertEqual(transport.position, expected, "\(paused)")
+            XCTAssertEqual(transport.loadCount, 1)
+            if expected != start { transport.finishSeek() }
+            XCTAssertEqual(controller.state, .playing, "\(paused)")
+            XCTAssertEqual(transport.playedRates, [1, 1], "\(paused)")
+        }
+    }
+
+    func testResumeAfterStopRewindsTheReloadedEpisode() {
+        let transport = FakePlaybackTransport()
+        let wall = FakePlaybackClock()
+        let controller = makeController(transport: transport, wall: wall)
+        controller.play(episode(guid: "first"), at: 100)
+        transport.becomeReady(duration: 600)
+        transport.advance(to: 120)
+        controller.stop()
+        wall.advance(by: 3600)
+        controller.resume()
+
+        XCTAssertEqual(transport.loadCount, 2)
+        XCTAssertEqual(transport.position, 105)
+        XCTAssertEqual(controller.currentTime, 105)
+        transport.becomeReady(duration: 600)
+        XCTAssertEqual(controller.state, .playing)
+    }
+
+    func testPauseInstantSurvivesRelaunchAndRewindsOnlyOnce() {
+        let url = temporaryURL()
+        let transport = FakePlaybackTransport()
+        let wall = FakePlaybackClock()
+        let controller = makeController(transport: transport, wall: wall, persistenceURL: url)
+        controller.play(episode(guid: "first"), at: 100)
+        transport.becomeReady(duration: 600)
+        controller.pause()
+        controller.shutdown()
+        wall.advance(by: 300)
+
+        let relaunchedTransport = FakePlaybackTransport()
+        let relaunched = makeController(transport: relaunchedTransport, wall: wall, persistenceURL: url)
+        XCTAssertEqual(relaunched.currentTime, 100)
+        relaunched.resume()
+        XCTAssertEqual(relaunchedTransport.position, 90)
+        relaunched.shutdown()
+        wall.advance(by: 86400)
+
+        let againTransport = FakePlaybackTransport()
+        let again = makeController(transport: againTransport, wall: wall, persistenceURL: url)
+        again.resume()
+        XCTAssertEqual(againTransport.position, 90)
+    }
+
+    func testOnePauseRewindsAtMostOnce() {
+        let transport = FakePlaybackTransport()
+        let wall = FakePlaybackClock()
+        let controller = makeController(transport: transport, wall: wall)
+        controller.play(episode(guid: "first"), at: 100)
+        transport.becomeReady(duration: 600)
+        controller.pause()
+        wall.advance(by: 300)
+        controller.resume()
+        XCTAssertEqual(transport.position, 90)
+        transport.emit(.failed)
+        XCTAssertEqual(controller.state, .failed)
+        controller.resume()
+
+        XCTAssertEqual(transport.loadCount, 2)
+        XCTAssertEqual(transport.position, 90)
+    }
+
+    func testSeekingWhilePausedClearsTheRewind() {
+        let transport = FakePlaybackTransport()
+        let wall = FakePlaybackClock()
+        let controller = makeController(transport: transport, wall: wall)
+        controller.play(episode(guid: "first"), at: 100)
+        transport.becomeReady(duration: 600)
+        controller.pause()
+        controller.seek(to: 50)
+        transport.finishSeek()
+        wall.advance(by: 3600)
+        controller.resume()
+
+        XCTAssertEqual(transport.position, 50)
+        XCTAssertEqual(controller.state, .playing)
+    }
+
+    func testBackwardsWallClockRewindsNothing() {
+        let transport = FakePlaybackTransport()
+        let wall = FakePlaybackClock()
+        let controller = makeController(transport: transport, wall: wall)
+        controller.play(episode(guid: "first"), at: 100)
+        transport.becomeReady(duration: 600)
+        controller.pause()
+        wall.advance(by: -86400)
+        controller.resume()
+
+        XCTAssertEqual(transport.position, 100)
+        XCTAssertEqual(controller.state, .playing)
+    }
+
+    func testInterruptionResumeRewindsAfterALongPause() {
+        let transport = FakePlaybackTransport()
+        let wall = FakePlaybackClock()
+        let controller = makeController(transport: transport, wall: wall)
+        controller.play(episode(guid: "first"))
+        transport.becomeReady(duration: 600)
+        transport.advance(to: 100)
+        controller.handleInterruption(typeRaw: 1, optionsRaw: nil)
+        wall.advance(by: 300)
+        controller.handleInterruption(typeRaw: 0, optionsRaw: 1)
+
+        XCTAssertEqual(transport.position, 90)
+        transport.finishSeek()
+        XCTAssertEqual(controller.state, .playing)
+    }
+
     func testMarkPlayedCompletesAndPlaysNext() {
         let transport = FakePlaybackTransport()
         let controller = makeController(transport: transport)
@@ -1468,6 +1595,28 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(controller.queue.map(\.guid), ["shared", "current"])
     }
 
+    func testClipsNeverRewind() {
+        let transport = FakePlaybackTransport()
+        let wall = FakePlaybackClock()
+        let controller = makeController(transport: transport, wall: wall)
+        controller.play(episode(guid: "current"), at: 40)
+        transport.becomeReady(duration: 600)
+        controller.playClip(episode(guid: "shared"), from: 100, to: 160)
+        transport.becomeReady(duration: 600)
+        transport.advance(to: 130)
+        controller.pause()
+        wall.advance(by: 86400)
+        controller.resume()
+
+        XCTAssertEqual(transport.position, 130)
+        XCTAssertEqual(controller.state, .playing)
+        controller.stop()
+        wall.advance(by: 86400)
+        controller.resume()
+        XCTAssertEqual(controller.currentEpisode?.guid, "current")
+        XCTAssertEqual(transport.position, 40)
+    }
+
     func testReplayRestartsTheClipWithoutLeavingClipMode() {
         let transport = FakePlaybackTransport()
         let controller = makeController(transport: transport)
@@ -1613,9 +1762,9 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(updates.map(\.event), [nil, .replay, nil])
     }
 
-    private func makeController(transport: FakePlaybackTransport = FakePlaybackTransport(), clock: FakePlaybackClock = FakePlaybackClock(), persistenceURL: URL? = nil, prepareAudioSession: (@Sendable (Bool) async throws -> Void)? = nil) -> PlaybackController {
+    private func makeController(transport: FakePlaybackTransport = FakePlaybackTransport(), clock: FakePlaybackClock = FakePlaybackClock(), wall: FakePlaybackClock = FakePlaybackClock(), persistenceURL: URL? = nil, prepareAudioSession: (@Sendable (Bool) async throws -> Void)? = nil) -> PlaybackController {
         let url = persistenceURL ?? temporaryURL()
-        let controller = PlaybackController(transport: transport, persistenceURL: url, monotonicTime: { clock.time }, prepareAudioSession: prepareAudioSession)
+        let controller = PlaybackController(transport: transport, persistenceURL: url, monotonicTime: { clock.time }, now: { Date(timeIntervalSinceReferenceDate: wall.time) }, prepareAudioSession: prepareAudioSession)
         addTeardownBlock {
             await MainActor.run { controller.shutdown() }
             try? FileManager.default.removeItem(at: url)

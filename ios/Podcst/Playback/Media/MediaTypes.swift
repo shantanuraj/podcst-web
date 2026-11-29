@@ -20,6 +20,17 @@ struct MediaKey: Hashable, Codable, Sendable {
     }
 }
 
+enum PublisherMedia {
+    static let userAgent = "Podcst/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (+https://www.podcst.app; iOS)"
+
+    static func request(_ url: URL, timeoutInterval: TimeInterval = 60) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutInterval)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        return request
+    }
+}
+
 enum MediaFailure: Error, Equatable, Codable, Sendable {
     case invalidSource
     case invalidResponse

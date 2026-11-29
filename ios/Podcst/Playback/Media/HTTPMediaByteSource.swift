@@ -272,8 +272,7 @@ actor HTTPMediaByteSource {
     }
 
     private func fetch(range: MediaByteRange?, token: UUID) async throws {
-        var request = URLRequest(url: locator, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        var request = PublisherMedia.request(locator, timeoutInterval: 30)
         if let range {
             request.setValue("bytes=\(range.lower)-\(range.upper - 1)", forHTTPHeaderField: "Range")
             if let validator = manifest.metadata?.validator { request.setValue(validator, forHTTPHeaderField: "If-Range") }

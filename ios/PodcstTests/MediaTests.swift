@@ -244,6 +244,24 @@ final class MediaTests: XCTestCase {
         }
     }
 
+    func testJunkDownloadsFailOnceWithoutKeepingAFile() async throws {
+        for (count, contentType) in [(10_239, "audio/mpeg"), (100_000, "text/html")] {
+            let server = try MediaHTTPServer(data: payload(count: count), contentType: contentType)
+            let url = try await server.start()
+            defer { server.stop() }
+            let root = temporaryDirectory()
+            let episode = episode(url: url)
+            let store = MediaStore(accountID: "one", rootURL: root, downloadConfiguration: .ephemeral)
+            do { try await store.download(episode); XCTFail("A junk response must not complete the download") }
+            catch { XCTAssertEqual(error as? MediaFailure, .invalidResponse) }
+            XCTAssertEqual(store.status(for: episode), .failed(.invalidResponse))
+            XCTAssertEqual(server.requests.count, 1)
+            let directory = downloadDirectory(root: root, accountID: "one", episode: episode).appendingPathComponent("complete")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+            try await store.purge()
+        }
+    }
+
     func testLegacyDownloadAliasSurvivesCanonicalPromotionAndRestartWithoutRedownload() async throws {
         let body = payload(count: 50_000)
         let server = try MediaHTTPServer(data: body)
@@ -326,6 +344,7 @@ final class MediaTests: XCTestCase {
         try result.get()
         XCTAssertEqual(server.requests.count, 1)
         XCTAssertNil(server.requests.first?["range"])
+        XCTAssertEqual(server.requests.first?["user-agent"], PublisherMedia.userAgent)
         XCTAssertEqual(store.downloadedEpisodes, [episode])
         XCTAssertEqual(store.status(for: episode), .available(bytes: Int64(body.count)))
         server.stop()
@@ -439,6 +458,7 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(server.requests.compactMap { $0["range"] }, ["bytes=0-0", "bytes=0-262143", "bytes=262144-524287"])
         XCTAssertEqual(server.requests.last?["if-range"], "\"version-1\"")
         XCTAssertEqual(server.requests.last?["accept-encoding"], "identity")
+        XCTAssertEqual(server.requests.map { $0["user-agent"] }, Array(repeating: PublisherMedia.userAgent, count: 3))
         await source.prefetch(offset: Int64(size))
         await source.prefetch(offset: -1)
         await source.prefetch(offset: Int64(body.count))

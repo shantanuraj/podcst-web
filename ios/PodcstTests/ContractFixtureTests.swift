@@ -373,6 +373,19 @@ final class ContractFixtureTests: XCTestCase {
         }
     }
 
+    func testPlaybackRulesMatch() throws {
+        let rules = try JSONDecoder().decode(PlaybackRules.self, from: contractData("playback/rules.json"))
+        XCTAssertEqual(rules.resume.rewind.map(\.pausedSeconds), PlaybackController.resumeRewind.map(\.pausedSeconds))
+        XCTAssertEqual(rules.resume.rewind.map(\.seconds), PlaybackController.resumeRewind.map(\.seconds))
+        XCTAssertEqual(rules.media.minimumDownloadBytes, DownloadedMediaFile.minimumBytes)
+        XCTAssertEqual(rules.media.minimumTextDownloadBytes, DownloadedMediaFile.minimumTextBytes)
+        let version = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        XCTAssertFalse(version.isEmpty)
+        let userAgent = rules.media.userAgent.replacingOccurrences(of: "{version}", with: version).replacingOccurrences(of: "{platform}", with: "iOS")
+        XCTAssertEqual(PublisherMedia.userAgent, userAgent)
+        XCTAssertEqual(PublisherMedia.request(URL(string: "https://example.com/episode.mp3")!).value(forHTTPHeaderField: "User-Agent"), userAgent)
+    }
+
     func testReleaseVectorsMatch() throws {
         let vectors = try JSONDecoder().decode(ReleaseVectors.self, from: contractData("playback/releases.json"))
         for vector in vectors.sections {
@@ -509,6 +522,14 @@ final class ContractFixtureTests: XCTestCase {
     private func releaseEpisode(id: String, published: String?) -> Episode {
         Episode(guid: id, feed: "https://example.com/feed.xml", title: id, published: published.map(date), file: EpisodeFile(url: "https://example.com/\(id).mp3"))
     }
+}
+
+private struct PlaybackRules: Decodable {
+    struct Step: Decodable { let pausedSeconds: TimeInterval; let seconds: TimeInterval }
+    struct Resume: Decodable { let rewind: [Step] }
+    struct Media: Decodable { let minimumDownloadBytes: Int64; let minimumTextDownloadBytes: Int64; let userAgent: String }
+    let resume: Resume
+    let media: Media
 }
 
 private struct APIFixture: Decodable {

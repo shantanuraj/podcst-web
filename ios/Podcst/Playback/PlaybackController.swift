@@ -118,6 +118,7 @@ public final class PlaybackController {
     public static let supportedRates: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 2]
     private static let backwardSkipInterval: TimeInterval = 10
     private static let forwardSkipInterval: TimeInterval = 30
+    static let resumeRewind: [(pausedSeconds: TimeInterval, seconds: TimeInterval)] = [(300, 10), (3600, 15), (86400, 30)]
 
     private var assetChapters: (identity: String, metadata: ChapterMetadata)?
     @ObservationIgnored private let chapterLoader: (@MainActor (Episode) async -> ChapterMetadata?)?
@@ -125,6 +126,7 @@ public final class PlaybackController {
     @ObservationIgnored private let transport: any PlaybackTransport
     @ObservationIgnored private let storageURL: URL
     @ObservationIgnored private let monotonicTime: @MainActor () -> TimeInterval
+    @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let integratesWithSystem: Bool
     @ObservationIgnored private let nowPlayingInfoSink: (@MainActor ([String: Any]?) -> Void)?
     @ObservationIgnored private var lastNowPlayingUpdate: TimeInterval?
@@ -138,6 +140,7 @@ public final class PlaybackController {
     @ObservationIgnored private var changingAccount = false
     @ObservationIgnored private var wasPlayingBeforeInterruption = false
     @ObservationIgnored private var playingSince: TimeInterval?
+    @ObservationIgnored private var pausedAt: Date?
     @ObservationIgnored private var elapsedSinceProgress: TimeInterval = 0
     @ObservationIgnored private var isShutdown = false
     @ObservationIgnored private var chaptersTask: Task<Void, Never>?
@@ -168,16 +171,18 @@ public final class PlaybackController {
         var currentIndex: Int
         var currentTime: TimeInterval
         var stopped: Bool
+        var pausedAt: Date?
         var erased: Bool?
         var eraseCleanupPending: Bool?
     }
 
-    init(transport: any PlaybackTransport, persistenceURL: URL = PlaybackController.defaultStorageURL(), accountID: String? = nil, preferences: AudioPreferences? = nil, monotonicTime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, integratesWithSystem: Bool = false, prepareAudioSession: (@Sendable (Bool) async throws -> Void)? = nil, nowPlayingInfoSink: (@MainActor ([String: Any]?) -> Void)? = nil, chapterLoader: (@MainActor (Episode) async -> ChapterMetadata?)? = nil) {
+    init(transport: any PlaybackTransport, persistenceURL: URL = PlaybackController.defaultStorageURL(), accountID: String? = nil, preferences: AudioPreferences? = nil, monotonicTime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, now: @escaping @MainActor () -> Date = Date.init, integratesWithSystem: Bool = false, prepareAudioSession: (@Sendable (Bool) async throws -> Void)? = nil, nowPlayingInfoSink: (@MainActor ([String: Any]?) -> Void)? = nil, chapterLoader: (@MainActor (Episode) async -> ChapterMetadata?)? = nil) {
         self.accountID = accountID
         self.chapterLoader = chapterLoader
         self.transport = transport
         self.storageURL = persistenceURL
         self.monotonicTime = monotonicTime
+        self.now = now
         self.integratesWithSystem = integratesWithSystem
         if let nowPlayingInfoSink {
             self.nowPlayingInfoSink = nowPlayingInfoSink
@@ -383,6 +388,7 @@ public final class PlaybackController {
         wasPlayingBeforeInterruption = false
         guard !isShutdown, isActive else { return }
         progressRevision = UUID()
+        if shouldPlay, clip == nil { pausedAt = now() }
         shouldPlay = false
         cancelAudioSessionTask()
         transport.pause()
@@ -395,9 +401,11 @@ public final class PlaybackController {
 
     public func stop() {
         guard isActive else { return }
+        let pausedAt = shouldPlay && clip == nil ? now() : self.pausedAt
         leaveClip()
         if transport.hasSource { currentTime = transport.position }
         stopPlayback()
+        self.pausedAt = pausedAt
         persist()
         emitProgress(completed: false)
         updateNowPlayingInfo()
@@ -425,16 +433,30 @@ public final class PlaybackController {
         progressRevision = UUID()
         wasPlayingBeforeInterruption = false
         shouldPlay = true
+        let position = resumePosition
+        pausedAt = nil
         if !transport.hasSource || state == .ended || state == .failed {
-            replaceCurrentItem(startingAt: currentTime, autoPlay: true)
+            replaceCurrentItem(startingAt: position, autoPlay: true)
             return
         }
         transition(to: .loading)
+        if position < currentTime {
+            currentTime = position
+            generation = UUID()
+            transport.seek(to: position, generation: generation)
+        }
+        persist()
         withPreparedAudioSession(forPlayback: true) { [weak self] in
             guard let self else { return }
             self.transport.play(atRate: self.effectiveRate)
         }
         updateNowPlayingInfo()
+    }
+
+    private var resumePosition: TimeInterval {
+        guard let pausedAt else { return currentTime }
+        let paused = now().timeIntervalSince(pausedAt)
+        return max(0, currentTime - (Self.resumeRewind.last { $0.pausedSeconds <= paused }?.seconds ?? 0))
     }
 
     public func seek(to position: TimeInterval) {
@@ -443,6 +465,7 @@ public final class PlaybackController {
         let clamped = clip.map { min($0.end, max($0.start, position)) } ?? max(0, position)
         clip?.ended = false
         currentTime = clamped
+        pausedAt = nil
         emitReplay()
         generation = UUID()
         transition(to: shouldPlay ? .loading : .paused)
@@ -840,6 +863,7 @@ public final class PlaybackController {
         shouldPlay = false
         wasPlayingBeforeInterruption = false
         generation = UUID()
+        pausedAt = nil
         chaptersTask?.cancel()
         assetChapters = nil
         parsedChapters = nil
@@ -932,7 +956,7 @@ public final class PlaybackController {
             guard !Task.isCancelled else { return }
             var metadata = await loader?(episode)
             if metadata == nil, !Task.isCancelled, let url = episode.audioURL {
-                let asset = AVURLAsset(url: url)
+                let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: PublisherMedia.userAgent])
                 metadata = await withTaskCancellationHandler {
                     await Self.chapters(in: asset)
                 } onCancel: {
@@ -1134,7 +1158,7 @@ public final class PlaybackController {
             }
             let settled = settledQueue()
             let snapshot = PersistedState(accountID: accountID, queue: settled.queue, currentIndex: settled.index,
-                                          currentTime: settled.time, stopped: state == .idle)
+                                          currentTime: settled.time, stopped: state == .idle, pausedAt: pausedAt)
             let data = try JSONEncoder().encode(snapshot)
             try DurableStateStore.protectedWrite(data, scopedStorageURL(accountID: accountID))
             queueStorageError = nil
@@ -1204,6 +1228,7 @@ public final class PlaybackController {
         queue = saved?.queue ?? []
         currentIndex = saved?.currentIndex ?? 0
         currentTime = saved?.currentTime ?? 0
+        pausedAt = saved?.pausedAt
         duration = currentEpisode?.duration ?? 0
         transition(to: queue.isEmpty || saved?.stopped == true ? .idle : .paused)
         progressCheckpoint = currentEpisode.map { PlaybackUpdate(episode: $0, position: currentTime, completed: false) }

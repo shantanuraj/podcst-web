@@ -358,9 +358,7 @@ final class BackgroundMediaDownloads {
         if let data = record.resumeData {
             task = session.downloadTask(withResumeData: data)
         } else {
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-            task = session.downloadTask(with: request)
+            task = session.downloadTask(with: PublisherMedia.request(url))
         }
         task.taskDescription = descriptor(key, id: record.id)
         tasks[key] = task

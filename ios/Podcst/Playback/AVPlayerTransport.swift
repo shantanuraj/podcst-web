@@ -21,7 +21,7 @@ final class AVPlayerTransport: PlaybackTransport {
     func load(source: PlaybackSource, at position: TimeInterval, generation: UUID) {
         stop()
         guard let url = source.url else { return }
-        let options = url.isFileURL ? source.contentType.map { [AVURLAssetOverrideMIMETypeKey: $0] } : nil
+        let options = url.isFileURL ? source.contentType.map { [AVURLAssetOverrideMIMETypeKey: $0] } : [AVURLAssetHTTPUserAgentKey: PublisherMedia.userAgent]
         player.replaceCurrentItem(with: AVPlayerItem(asset: AVURLAsset(url: url, options: options)))
         prepare(at: position, generation: generation)
         trace("avplayer_load", values: ["position": position, "local": url.isFileURL ? 1 : 0])

@@ -226,8 +226,8 @@ final class CarPlayTests: XCTestCase {
             try JSONEncoder().encode(MediaDownloadRecord(episode: episode, intent: intent)).write(to: folder.appendingPathComponent("transfer.json"))
             if complete {
                 let temporary = folder.appendingPathComponent("download")
-                try Data(repeating: 0, count: 100).write(to: temporary)
-                let response = HTTPURLResponse(url: episode.audioURL!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Length": "100", "Content-Type": "audio/mpeg"])
+                try Data(repeating: 0, count: Int(DownloadedMediaFile.minimumBytes)).write(to: temporary)
+                let response = HTTPURLResponse(url: episode.audioURL!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Length": String(DownloadedMediaFile.minimumBytes), "Content-Type": "audio/mpeg"])
                 _ = try DownloadedMediaFile.install(from: temporary, response: response, in: folder.appendingPathComponent("complete", isDirectory: true))
             }
         }
