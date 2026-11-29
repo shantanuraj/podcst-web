@@ -20,7 +20,7 @@ import androidx.room.TypeConverters
         OutboxEntity::class,
         StarEntity::class,
     ],
-    version = 5,
+    version = 6,
 )
 @TypeConverters(Converters::class)
 abstract class PodcstDatabase : RoomDatabase() {
@@ -75,10 +75,16 @@ abstract class PodcstDatabase : RoomDatabase() {
             }
         }
 
+        val PAUSE_MIGRATION = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player ADD COLUMN pausedAt INTEGER")
+            }
+        }
+
         fun name(scope: String) = "podcst-$scope.db"
 
         fun open(context: Context, scope: String): PodcstDatabase =
-            Room.databaseBuilder(context, PodcstDatabase::class.java, name(scope)).addMigrations(IDENTITY_MIGRATION, PROGRESS_SOURCE_MIGRATION, DETAIL_PAGE_MIGRATION, RELATED_PODCASTS_MIGRATION).build()
+            Room.databaseBuilder(context, PodcstDatabase::class.java, name(scope)).addMigrations(IDENTITY_MIGRATION, PROGRESS_SOURCE_MIGRATION, DETAIL_PAGE_MIGRATION, RELATED_PODCASTS_MIGRATION, PAUSE_MIGRATION).build()
 
         fun delete(context: Context, scope: String) {
             val removed = context.deleteDatabase(name(scope))

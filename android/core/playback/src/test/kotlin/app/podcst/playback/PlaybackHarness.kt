@@ -30,6 +30,7 @@ internal class PlaybackHarness {
     val phone = episode(1)
     val web = episode(2)
     val queued = episode(3)
+    var now = 1_800_000_000_000L
     private var player: FakePlayer? = null
 
     fun close() {
@@ -39,12 +40,12 @@ internal class PlaybackHarness {
         PodcstDatabase.delete(application, current.key)
     }
 
-    suspend fun fixture(test: TestScope, route: (Call) -> Reply = {
+    suspend fun fixture(test: TestScope, pausedAt: Long? = null, route: (Call) -> Reply = {
         if (it.body.isNotEmpty()) Reply("""{"success":true}""") else progress(web, 1271.0)
     }): PlaybackFixture {
         val database = scopes.database
         database.episodes().upsert(listOf(phone.entity(), queued.entity()))
-        database.player().save(listOf(phone.identity.value, queued.identity.value), PlayerEntity(current = phone.identity.value, positionMs = 3672000, active = true))
+        database.player().save(listOf(phone.identity.value, queued.identity.value), PlayerEntity(current = phone.identity.value, positionMs = 3672000, active = true, pausedAt = pausedAt))
         val server = FakeServer(StateFixtures(presentation = route)::route)
         val repository = ProgressRepository(server.api, scopes, object : WorkScheduler {
             override fun syncProgress() = Unit
@@ -57,8 +58,9 @@ internal class PlaybackHarness {
         })
         val sessionPlayer = object : ForwardingPlayer(transport) {
             override fun clearMediaItems() = transport.setMediaItems(emptyList())
+            override fun seekTo(positionMs: Long) = transport.setPosition(positionMs)
         }
-        val coordinator = PlaybackCoordinator(scopes, repository, Preferences(application), renderers.sink, sessionPlayer, test.backgroundScope)
+        val coordinator = PlaybackCoordinator(scopes, repository, Preferences(application), renderers.sink, sessionPlayer, test.backgroundScope) { now }
         val ongoing = test.backgroundScope.coroutineContext[Job]!!.children.toSet()
         return PlaybackFixture(coordinator, transport, repository, server, test.backgroundScope, ongoing)
     }

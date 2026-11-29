@@ -125,6 +125,7 @@ class PlaybackCoordinator internal constructor(
     private val sink: ProcessingAudioSink,
     val player: Player,
     private val scope: CoroutineScope,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     constructor(
         context: Context,
@@ -151,6 +152,7 @@ class PlaybackCoordinator internal constructor(
     private var loaded: String? = null
     private var changingAccount = false
     private var playingSince: Long? = null
+    private var pausedAt: Long? = null
     private var playedSinceProgress = 0L
     private var ticker: Job? = null
     private var sleep: Job? = null
@@ -270,6 +272,7 @@ class PlaybackCoordinator internal constructor(
     fun restore(episode: Episode, at: Duration) {
         if (changingAccount) return
         unload()
+        pausedAt = null
         update { it.copy(queue = it.queue.playing(episode), position = at, duration = episode.duration ?: Duration.ZERO, status = PlaybackStatus.Paused, requested = false) }
         progressCheckpoint = progressAt(state.value)
         persist()
@@ -321,16 +324,19 @@ class PlaybackCoordinator internal constructor(
         if (!state.value.active) return
         player.playWhenReady = false
         capturePosition()
+        markPaused()
         update { it.copy(requested = false, status = PlaybackStatus.Paused) }
         persist()
         emitProgress(completed = false)
     }
 
     fun resume() {
-        val current = state.value
-        val episode = current.episode ?: return
+        val episode = state.value.episode ?: return
         if (changingAccount) return
-        if (current.clip?.ended == true) return keepClip(play = true)
+        if (state.value.clip?.ended == true) return keepClip(play = true)
+        rewind()?.let { seek(state.value.position - it) }
+        pausedAt = null
+        val current = state.value
         if (loaded != episode.identity.value || player.playbackState == Player.STATE_IDLE || current.status == PlaybackStatus.Failed) {
             load(episode, current.position, autoplay = true)
         } else {
@@ -348,6 +354,7 @@ class PlaybackCoordinator internal constructor(
         val target = if (clip != null) to.coerceIn(clip.start, clip.end)
         else to.coerceAtLeast(Duration.ZERO).let { if (current.duration.isPositive()) it.coerceAtMost(current.duration) else it }
         update { it.copy(position = target, clip = clip?.copy(ended = clip.ended && target >= clip.end)) }
+        pausedAt = null
         if (loaded == current.episode?.identity?.value && player.playbackState != Player.STATE_IDLE) {
             player.seekTo(target.inWholeMilliseconds)
         } else {
@@ -409,6 +416,7 @@ class PlaybackCoordinator internal constructor(
         val current = state.value
         if (!current.active) return
         capturePosition()
+        markPaused()
         unload()
         update { it.copy(queue = it.queue.stopped(), status = PlaybackStatus.Idle, requested = false, sleepTimer = null) }
         sleep?.cancel()
@@ -534,6 +542,7 @@ class PlaybackCoordinator internal constructor(
 
     private fun load(episode: Episode, at: Duration, autoplay: Boolean) {
         loaded = episode.identity.value
+        pausedAt = null
         chaptersJob?.cancel()
         update { it.copy(chapterMetadata = ChapterMetadata(), chapters = parsedChapters(episode)) }
         playedSinceProgress = 0
@@ -576,6 +585,16 @@ class PlaybackCoordinator internal constructor(
     }
 
     private fun parsedChapters(episode: Episode): List<Chapter> = ShowNotes.chapters(episode.notes)
+
+    private fun markPaused() {
+        if (state.value.requested && state.value.clip == null) pausedAt = now()
+    }
+
+    private fun rewind(): Duration? {
+        val current = state.value
+        val since = pausedAt?.takeIf { current.clip == null && !current.requested }?.let { (now() - it).milliseconds } ?: return null
+        return PlaybackRules.resumeRewind.lastOrNull { (paused, _) -> paused <= since }?.second
+    }
 
     private fun capturePosition() {
         if (loaded != null && player.playbackState != Player.STATE_IDLE) {
@@ -649,6 +668,7 @@ class PlaybackCoordinator internal constructor(
         val current = state.value
         if (current.clip != null) return
         val queue = current.queue
+        val paused = pausedAt
         val owner = scopes.current.value
         val database = owner.database
         writes.removeAll { it.isCompleted }
@@ -660,7 +680,7 @@ class PlaybackCoordinator internal constructor(
                     database.episodes().upsert(queue.episodes.map { it.entity() })
                     database.player().save(
                         queue.episodes.map { it.identity.value },
-                        PlayerEntity(current = queue.episode?.identity?.value, positionMs = current.position.inWholeMilliseconds, active = queue.active),
+                        PlayerEntity(current = queue.episode?.identity?.value, positionMs = current.position.inWholeMilliseconds, active = queue.active, pausedAt = paused),
                     )
                 }
                 writeFailures.remove("queue")
@@ -690,6 +710,7 @@ class PlaybackCoordinator internal constructor(
                 chapters = queue.episode?.let(::parsedChapters).orEmpty(),
             )
         }
+        pausedAt = player?.pausedAt
         progressCheckpoint = progressAt(state.value)
     }
 
@@ -697,9 +718,10 @@ class PlaybackCoordinator internal constructor(
         val next = transform(previous)
         if (previous.episode?.identity != next.episode?.identity || previous.active != next.active ||
             previous.position != next.position || previous.requested != next.requested || previous.status != next.status) playbackRevision++
-        if (previous.episode?.identity != next.episode?.identity)
+        if (previous.episode?.identity != next.episode?.identity) {
+            pausedAt = null
             next.copy(chapterMetadata = ChapterMetadata(), chapters = next.episode?.let(::parsedChapters).orEmpty())
-        else next
+        } else next
     }
 
     private fun startTicker() {
@@ -770,6 +792,7 @@ class PlaybackCoordinator internal constructor(
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return
             if (!playWhenReady && state.value.requested) {
                 capturePosition()
+                markPaused()
                 update { it.copy(requested = false, status = PlaybackStatus.Paused) }
                 persist()
                 emitProgress(completed = false)

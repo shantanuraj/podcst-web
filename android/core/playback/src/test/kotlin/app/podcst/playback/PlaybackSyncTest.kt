@@ -335,5 +335,5 @@ class PlaybackSyncTest {
 
     private suspend fun TestScope.fixture() = harness.fixture(this)
 
-    private suspend fun TestScope.fixture(route: (Call) -> Reply) = harness.fixture(this, route)
+    private suspend fun TestScope.fixture(route: (Call) -> Reply) = harness.fixture(this, route = route)
 }

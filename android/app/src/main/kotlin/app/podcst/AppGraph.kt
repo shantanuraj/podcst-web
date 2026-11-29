@@ -56,7 +56,7 @@ class AppGraph(application: Application) {
     val progress = ProgressRepository(api, scopes, scheduler)
     val recovery = app.podcst.data.StateRecovery(api, scopes)
     val stars = StarRepository(File(application.noBackupFilesDir, "episode-lists.json"), api.starRemote(), scope, session.user?.id)
-    val media = MediaStore(application, client)
+    val media = MediaStore(application, client, BuildConfig.VERSION_NAME)
     val downloads = Downloads(application, media, DownloadsService::class.java, scope)
     val artwork = ArtworkStore(application, client, scopes.current.value.key)
     val playback = PlaybackCoordinator(

@@ -91,6 +91,7 @@ data class PlayerEntity(
     val current: String?,
     val positionMs: Long,
     val active: Boolean,
+    val pausedAt: Long? = null,
 )
 
 @Entity(tableName = "progress", indices = [Index("updatedAt")])

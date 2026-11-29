@@ -17,7 +17,7 @@ import java.security.MessageDigest
 import java.util.concurrent.Executors
 import okhttp3.OkHttpClient
 
-class MediaStore(context: Context, client: OkHttpClient) {
+class MediaStore(context: Context, client: OkHttpClient, version: String) {
     var accountId: String? = null
     var blocked: (String) -> Boolean = { false }
     val scopeKey: String get() = app.podcst.data.Scope.key(accountId)
@@ -35,7 +35,8 @@ class MediaStore(context: Context, client: OkHttpClient) {
 
     private val root = File(context.noBackupFilesDir, "media")
     private val database = StandaloneDatabaseProvider(context)
-    private val network = OkHttpDataSource.Factory(client)
+    private val http = OkHttpDataSource.Factory(client).setUserAgent(PlaybackRules.userAgent(version))
+    private val network = DataSource.Factory { ScreenedDataSource(http.createDataSource()) }
     val downloads = SimpleCache(File(root, "downloads"), NoOpCacheEvictor(), database)
     private val streaming = SimpleCache(File(root, "streaming"), LeastRecentlyUsedCacheEvictor(PlaybackRules.TRANSIENT_CACHE_BYTES), database)
 
