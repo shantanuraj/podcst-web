@@ -104,6 +104,9 @@ struct RootView: View {
                 .background(PodcstPalette.paper)
             }
         }
+        .safeAreaInset(edge: .top) {
+            if api.updateRequired { UpdateNotice() }
+        }
         .tint(PodcstPalette.accent)
         .background(PodcstPalette.paper)
         .environment(router)
@@ -279,6 +282,22 @@ private struct TabStack<Content: View>: View {
                     .modifier(PlayerInset())
                 }
         }
+    }
+}
+
+private struct UpdateNotice: View {
+    private static let store = URL(string: "https://apps.apple.com/app/id6816512425")!
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("Update Podcst to keep syncing. Downloads and changes on this device are kept.")
+                .font(.sans(.footnote))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Link("Update", destination: Self.store)
+                .font(.sans(.footnote).weight(.semibold))
+        }
+        .padding()
+        .background(PodcstPalette.paper)
     }
 }
 

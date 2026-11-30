@@ -194,10 +194,11 @@ struct AccountEpisodeList: Codable, Equatable, Sendable {
     var itemCount: Int
 }
 
-enum ListAvailability: String, Codable, Sendable {
+enum ListAvailability: String, WireValue, Sendable {
     case available
     case contentMissing = "content_missing"
     case unavailable
+    static let unrecognized = ListAvailability.unavailable
 }
 
 struct ListMembership: Codable, Hashable, Sendable {
@@ -241,12 +242,8 @@ struct ListBatch: Codable, Equatable, Sendable {
 }
 
 struct ListChangeResult: Codable, Equatable, Sendable {
-    enum Status: String, Codable, Sendable {
-        case applied, unchanged
-        case notFound = "not_found"
-    }
     var episodeId: Int
-    var status: Status
+    var status: StateResult
 }
 
 struct ListAcknowledgement: Codable, Equatable, Sendable {

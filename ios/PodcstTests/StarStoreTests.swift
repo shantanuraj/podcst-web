@@ -148,19 +148,110 @@ final class StarStoreTests: XCTestCase {
         XCTAssertEqual(restored.episodes.map(\.id), [1])
     }
 
-    func testProtocolConflictStopsTheStreamAcrossRelaunch() async {
+    func testServerFencesStopTheStreamAcrossRelaunch() async throws {
+        for code in ["sequence_conflict", "recovery_required", "account_mismatch"] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            StarStore(accountID: "owner", directory: directory).star(starEpisode(1))
+            let api = StarServer()
+            api.failure = APIError(statusCode: 200, message: "State stream is blocked", code: code)
+            let first = StarStore(accountID: "owner", directory: directory, api: api)
+            await first.refresh()
+            XCTAssertTrue(first.pending)
+            XCTAssertNotNil(first.error)
+            XCTAssertEqual(try savedScope()["blocked"] as? String, code)
+            api.failure = nil
+            let restored = StarStore(accountID: "owner", directory: directory, api: api)
+            await restored.refresh()
+            XCTAssertEqual(api.sent.count, 1)
+            XCTAssertTrue(restored.pending)
+            XCTAssertNotNil(restored.error)
+            try FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    func testRefusalsThatAreNotFencesRetryTheIdenticalBatchAndPersistNothing() async throws {
+        let refusals: [Error] = [
+            APIError(statusCode: 400, message: "Invalid list changes", code: "invalid_request"),
+            APIError(statusCode: 403, message: "Request not permitted", code: "request_forbidden"),
+            APIError(statusCode: 404, message: "Not found", code: "not_found"),
+            APIError(statusCode: 413, message: "State request too large", code: "request_too_large"),
+            APIError(statusCode: 426, message: "Update Podcst to keep using this app", code: "update_required"),
+            APIError(statusCode: 409, message: "Conflict"),
+            APIError(statusCode: 422, message: "State change refused", code: "x-future"),
+            DurableStateFailure.protocolViolation,
+            URLError(.timedOut),
+        ]
+        for refusal in refusals {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            StarStore(accountID: "owner", directory: directory).star(starEpisode(1))
+            let api = StarServer()
+            api.failure = refusal
+            var clock = Date(timeIntervalSince1970: 1_000)
+            let stars = StarStore(accountID: "owner", directory: directory, api: api, now: { clock })
+            await stars.refresh()
+            XCTAssertEqual(api.sent.count, 1, "\(refusal)")
+            XCTAssertTrue(stars.pending)
+            XCTAssertTrue(stars.ready)
+            XCTAssertEqual(stars.stars.map(\.id), [1])
+            XCTAssertNotNil(stars.error)
+            XCTAssertNil(try savedScope()["blocked"])
+            XCTAssertNotNil(try savedScope()["flight"])
+            api.failure = nil
+            await stars.refresh()
+            XCTAssertEqual(api.sent.count, 1)
+            clock += 2
+            await stars.poll()
+            XCTAssertEqual(api.sent.count, 2)
+            XCTAssertEqual(api.sent[0], api.sent[1])
+            XCTAssertFalse(stars.pending)
+            XCTAssertNil(stars.error)
+            try FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    func testRetryBacksOffAndHonoursServerAdvice() async {
         StarStore(accountID: "owner", directory: directory).star(starEpisode(1))
         let api = StarServer()
-        api.status = 409
-        let first = StarStore(accountID: "owner", directory: directory, api: api)
-        await first.refresh()
-        XCTAssertTrue(first.pending)
-        XCTAssertNotNil(first.error)
-        let restored = StarStore(accountID: "owner", directory: directory, api: api)
-        await restored.refresh()
-        XCTAssertEqual(api.sent.count, 1)
-        XCTAssertTrue(restored.pending)
-        XCTAssertNotNil(restored.error)
+        api.failure = APIError(statusCode: 503, message: "State unavailable", code: "unavailable")
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, now: { clock })
+        for (wait, sent) in [(0.0, 1), (1.5, 1), (0.5, 2), (3.5, 2), (0.5, 3), (7.5, 3), (0.5, 4)] {
+            clock += wait
+            await stars.poll()
+            XCTAssertEqual(api.sent.count, sent)
+        }
+        api.failure = APIError(statusCode: 429, message: "Too many requests", code: "rate_limited", retryAfter: 120)
+        clock += 16
+        await stars.poll()
+        XCTAssertEqual(api.sent.count, 5)
+        api.failure = nil
+        clock += 119
+        await stars.poll()
+        XCTAssertEqual(api.sent.count, 5)
+        clock += 1
+        await stars.poll()
+        XCTAssertEqual(api.sent.count, 6)
+        XCTAssertTrue(api.sent.allSatisfy { $0 == api.sent[0] })
+        XCTAssertFalse(stars.pending)
+    }
+
+    func testIdleRefreshFollowsTheContractCadence() async {
+        let api = StarServer()
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, now: { clock })
+        await stars.poll()
+        XCTAssertEqual(api.reads, 1)
+        clock += ClientRules.current.sync.idleRefreshSeconds - 1
+        await stars.poll()
+        XCTAssertEqual(api.reads, 1)
+        clock += 1
+        await stars.poll()
+        XCTAssertEqual(api.reads, 2)
+    }
+
+    private func savedScope() throws -> [String: Any] {
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: directory.appendingPathComponent("lists-v1.json"))) as? [String: Any])
+        return try XCTUnwrap(root[MediaKey.scope("owner")] as? [String: Any])
     }
 
     func testTerminalFailuresDoNotKeepOptimisticSuccess() async {
@@ -375,7 +466,7 @@ final class StarStoreTests: XCTestCase {
         let archive: [String: Any] = [MediaKey.scope("owner"): [
             "scope": ["protocol": 1, "accountId": "owner", "generation": "ca1593df-24f8-45fb-8b46-e9563a1ec1b2"],
             "unresolved": [], "clientId": client, "sequence": 2, "listId": api.id,
-            "episodes": [:], "queued": [], "failures": [], "blocked": 409,
+            "episodes": [:], "queued": [], "failures": [], "blocked": "sequence_conflict",
         ]]
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: archive).write(to: directory.appendingPathComponent("lists-v1.json"))
@@ -398,7 +489,7 @@ final class StarStoreTests: XCTestCase {
         XCTAssertEqual(StarStore(accountID: "owner", directory: directory).stars.map(\.id), [19302])
     }
 
-    func testPendingWorkIsNotCarriedIntoARotatedGeneration() async {
+    func testPendingWorkIsNotCarriedIntoARotatedGeneration() async throws {
         let api = StarServer()
         let stars = StarStore(accountID: "owner", directory: directory, api: api)
         await stars.refresh()
@@ -409,6 +500,7 @@ final class StarStoreTests: XCTestCase {
         XCTAssertTrue(stars.pending)
         XCTAssertNotNil(stars.error)
         XCTAssertEqual(stars.stars.map(\.id), [1])
+        XCTAssertEqual(try savedScope()["blocked"] as? String, "recovery_required")
     }
 
     func testCorruptOutboxIsNotSilentlyReset() throws {
@@ -439,13 +531,18 @@ private final class StarServer: StarAPI {
     var failSnapshot = false
     var snapshotRevision: String?
     var status: Int?
+    var failure: Error?
+    var reads = 0
     var notFound = false
     var beforeChange: (() async -> Void)?
     var beforeSnapshot: (() async -> Void)?
 
     func sessionUser() async throws -> User? { User(id: user, email: "\(user)@example.invalid") }
     var scope: StateScope { StateScope(accountId: user, generation: generation) }
-    func lists() async throws -> StarLists { StarLists(scope: scope, lists: [AccountEpisodeList(id: id, kind: "starred", revision: members.revision, itemCount: members.items.count)]) }
+    func lists() async throws -> StarLists {
+        reads += 1
+        return StarLists(scope: scope, lists: [AccountEpisodeList(id: id, kind: "starred", revision: members.revision, itemCount: members.items.count)])
+    }
     func migrateList(id: String, batch: ListBatch, scope: StateScope) async throws -> ListAcknowledgement {
         bridged.append(batch)
         guard generation == "17adbd84-d0e4-4e2d-ad9f-b084efee3211" else { throw APIError(statusCode: 409, message: "Recovery required", code: "recovery_required") }
@@ -465,6 +562,7 @@ private final class StarServer: StarAPI {
     func changeList(id: String, batch: ListBatch) async throws -> ListAcknowledgement {
         sent.append(batch)
         await beforeChange?()
+        if let failure { throw failure }
         if let status { throw APIError(statusCode: status, message: "Request rejected") }
         let key = "\(batch.clientId):\(batch.sequence)"
         if let result = accepted[key] { return result }

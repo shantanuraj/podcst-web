@@ -47,6 +47,16 @@ enum StateContractError: Error {
     case invalidDecimal, invalidPosition, invalidTimestamp
 }
 
+public protocol WireValue: RawRepresentable, Codable where RawValue == String {
+    static var unrecognized: Self { get }
+}
+
+public extension WireValue {
+    init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unrecognized
+    }
+}
+
 struct StateProgressChange: Codable, Equatable, Sendable {
     var episodeId: StateID
     var positionSeconds: Int
@@ -95,9 +105,10 @@ struct StateBatch<Change: Codable & Equatable & Sendable>: Codable, Equatable, S
     var changes: [Change]
 }
 
-enum StateResult: String, Codable, Sendable {
+enum StateResult: String, WireValue, Sendable {
     case applied, unchanged
     case notFound = "not_found"
+    static let unrecognized = StateResult.unchanged
 }
 
 struct StateProgressResult: Codable, Equatable, Sendable {
@@ -164,7 +175,7 @@ struct StateProgressItem: Codable, Equatable, Sendable {
 }
 
 struct StateFollowItem: Codable, Equatable, Sendable {
-    enum Availability: String, Codable, Sendable { case available, unavailable }
+    enum Availability: String, WireValue, Sendable { case available, unavailable; static let unrecognized = Availability.unavailable }
     var podcastId: StateID
     var revision: StateID
     var followedAtMs: StateTimestamp
@@ -223,14 +234,26 @@ struct StateScope: Codable, Equatable, Sendable {
 }
 
 enum DurableStateFailure: Error, LocalizedError {
-    case protocolViolation, storageUnavailable, suspended, unresolved
+    case protocolViolation, recoveryRequired, storageUnavailable, suspended, unresolved
     var errorDescription: String? {
         switch self {
         case .protocolViolation: "Syncing is paused. Your saved changes are preserved."
+        case .recoveryRequired: "Syncing needs your review. Your saved changes are preserved."
         case .storageUnavailable: "Device storage is unavailable. This change was not saved."
         case .suspended: "Sync paused until this account signs in again."
         case .unresolved: "Legacy identity is unresolved. Original data has been preserved."
         }
+    }
+}
+
+extension Error {
+    var stateFence: String? {
+        if case .recoveryRequired = self as? DurableStateFailure { return "recovery_required" }
+        return (self as? APIError)?.code.flatMap { ["account_mismatch", "sequence_conflict", "recovery_required"].contains($0) ? $0 : nil }
+    }
+    var unauthenticated: Bool { (self as? APIError).map { $0.code == "unauthenticated" || $0.statusCode == 401 } == true }
+    func retryDelay(failures: Int) -> TimeInterval {
+        ClientRules.current.sync.retry.delay(failures: failures, advised: (self as? APIError)?.retryAfter)
     }
 }
 

@@ -147,7 +147,7 @@ final class AppModel {
         polling = Task { [weak self] in
             await self?.refresh()
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                do { try await Task.sleep(for: .seconds(ClientRules.current.sync.foregroundTickSeconds)) } catch { return }
                 guard let self else { return }
                 if self.session.accountWorkAllowed { await self.stars.poll() }
             }

@@ -44,6 +44,10 @@
 		F01200000000000000000002 /* Core/FeedContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = F01200000000000000000001 /* Core/FeedContract.swift */; };
 		F01200000000000000000005 = {isa = PBXBuildFile; fileRef = F01200000000000000000001; };
 		F01200000000000000000006 = {isa = PBXBuildFile; fileRef = F01200000000000000000003; };
+		F01300000000000000000002 = {isa = PBXBuildFile; fileRef = F01300000000000000000001; };
+		F01300000000000000000005 = {isa = PBXBuildFile; fileRef = F01300000000000000000001; };
+		F01300000000000000000004 /* Playback rules in Resources */ = {isa = PBXBuildFile; fileRef = F01300000000000000000003 /* Playback rules */; };
+		F01300000000000000000006 = {isa = PBXBuildFile; fileRef = F01300000000000000000003; };
 		D01000000000000000000002 /* Core/StateContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = D01000000000000000000001 /* Core/StateContract.swift */; };
 		D02000000000000000000002 = {isa = PBXBuildFile; fileRef = D02000000000000000000001; };
 		8DAEA6A3A34B7B9C8E55EB45 /* Core/Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2A357A35D6089D818A2411D /* Core/Models.swift */; };
@@ -259,6 +263,8 @@
 		D93CD43E71868DB1B23962D7 /* QueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueView.swift; sourceTree = "<group>"; };
 		F01200000000000000000003 /* Feed limits */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ../contracts/feeds/limits.json; sourceTree = SOURCE_ROOT; };
 		F01200000000000000000001 /* Core/FeedContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/FeedContract.swift; sourceTree = "<group>"; };
+		F01300000000000000000003 /* Playback rules */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ../contracts/playback/rules.json; sourceTree = SOURCE_ROOT; };
+		F01300000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ClientRules.swift; sourceTree = "<group>"; };
 		D01000000000000000000001 /* Core/StateContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/StateContract.swift; sourceTree = "<group>"; };
 		D02000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/DurableStateStore.swift; sourceTree = "<group>"; };
 		E2A357A35D6089D818A2411D /* Core/Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/Models.swift; sourceTree = "<group>"; };
@@ -408,6 +414,8 @@
 				60117ACA4B7F8539E828D834 /* Core/LibraryStore.swift */,
 				F01200000000000000000003 /* Feed limits */,
 				F01200000000000000000001 /* Core/FeedContract.swift */,
+				F01300000000000000000003 /* Playback rules */,
+				F01300000000000000000001,
 				D01000000000000000000001 /* Core/StateContract.swift */,
 				D02000000000000000000001,
 				E2A357A35D6089D818A2411D /* Core/Models.swift */,
@@ -642,6 +650,7 @@
 				868D1B2DA0B00B16D87042DD /* Fonts/InstrumentSerif-Italic.ttf in Resources */,
 				C5D57C3090625EEBBCFC79BF /* Fonts/Inter.ttf in Resources */,
 				F01200000000000000000004 /* Feed limits in Resources */,
+				F01300000000000000000004 /* Playback rules in Resources */,
 				4A7C2E91D03B58F6A1E4C7B2 /* Assets.xcassets in Resources */,
 				D05000000000000000000002,
 			);
@@ -652,6 +661,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F01200000000000000000006,
+				F01300000000000000000006,
 				AB1000000000000000000033,
 				AB1000000000000000000034,
 				AB1000000000000000000035,
@@ -806,6 +816,7 @@
                 F11000000000000000000002,
 				A9F95465554040AFD6737C4A /* Core/LibraryStore.swift in Sources */,
 				F01200000000000000000002 /* Core/FeedContract.swift in Sources */,
+				F01300000000000000000002,
 				D01000000000000000000002 /* Core/StateContract.swift in Sources */,
 				D02000000000000000000002,
 				8DAEA6A3A34B7B9C8E55EB45 /* Core/Models.swift in Sources */,
@@ -836,6 +847,7 @@
 			files = (
 				D31100000000000000000005,
 				F01200000000000000000005,
+				F01300000000000000000005,
 				AC7000000000000000000015,
 				AC7000000000000000000012,
 				AC5000000000000000000012,

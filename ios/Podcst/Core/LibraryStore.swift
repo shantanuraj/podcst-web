@@ -329,10 +329,10 @@ public final class LibraryStore {
                           result.protocol == 1, result.accountId == scope.accountId, result.generation == scope.generation,
                           result.items.map(\.index) == Array(batch.indices) else { throw DurableStateFailure.protocolViolation }
                     for item in result.items {
-                        if let id = item.podcastId { try durable.resolvedImport(feed: batch[item.index], id: id) }
-                        else if let delay = item.retryAfterSeconds { try durable.deferImport([batch[item.index]], seconds: delay) }
+                        if let id = item.followed { try durable.resolvedImport(feed: batch[item.index], id: id) }
+                        else if let delay = item.retrySeconds { try durable.deferImport([batch[item.index]], seconds: delay) }
                     }
-                    if result.items.contains(where: { $0.status != .resolved }) { error = "Some feeds need retry or are unavailable. Pending imports retained." }
+                    if result.items.contains(where: { $0.followed == nil }) { error = "Some feeds need retry or are unavailable. Pending imports retained." }
                 }
                 await durable.flush()
             } else {

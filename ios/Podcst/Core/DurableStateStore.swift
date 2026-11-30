@@ -79,17 +79,20 @@ private struct DurableRoot: Codable {
     @ObservationIgnored private let url: URL
     @ObservationIgnored private let api: any DurableStateAPI
     @ObservationIgnored private let save: (Data, URL) throws -> Void
+    @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var epoch = UUID()
     var activityToken: UUID { epoch }
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var retryAfter = Date.distantPast
+    @ObservationIgnored private var retries = 0
     @ObservationIgnored private var authenticationPaused = false
 
-    init(directory: URL, api: any DurableStateAPI, accountID: String? = nil, save: ((Data, URL) throws -> Void)? = nil) {
+    init(directory: URL, api: any DurableStateAPI, accountID: String? = nil, save: ((Data, URL) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) {
         url = directory.appendingPathComponent("durable-state-v1.json")
         self.api = api
         self.accountID = accountID
         self.save = save ?? Self.protectedWrite
+        self.now = now
         do {
             if let data = try readPreservedState(url) {
                 root = try JSONDecoder().decode(DurableRoot.self, from: data)
@@ -363,7 +366,7 @@ private struct DurableRoot: Codable {
     }
     private func validate<Item>(_ snapshot: StateSnapshot<Item>) throws {
         let scope = try snapshotScope(snapshot)
-        if let existing = account.scope, existing != scope { throw DurableStateFailure.protocolViolation }
+        if let existing = account.scope, existing != scope { throw DurableStateFailure.recoveryRequired }
     }
     private func validateProgress(_ snapshot: StateSnapshot<StateProgressItem>, requested: [Int]?) throws {
         _ = try snapshotScope(snapshot)
@@ -399,6 +402,7 @@ private struct DurableRoot: Codable {
         worker = nil
         recoveryScope = nil
         retryAfter = .distantPast
+        retries = 0
         error = nil
     }
     private func recoverScope(_ progress: StateSnapshot<StateProgressItem>, requested: [Int]?, expectedScope: StateScope?, token: UUID) async throws -> Bool {
@@ -412,7 +416,7 @@ private struct DurableRoot: Codable {
         try validateFollows(follows)
         guard try snapshotScope(follows) == scope, account.scope == previousScope else { throw DurableStateFailure.protocolViolation }
         recoveryScope = scope
-        guard !previous.progress.pending, !previous.follows.pending else { throw DurableStateFailure.protocolViolation }
+        guard !previous.progress.pending, !previous.follows.pending else { throw DurableStateFailure.recoveryRequired }
         try installRecovery(progress: progress, follows: follows, replacing: previous)
         return true
     }
@@ -492,13 +496,14 @@ private struct DurableRoot: Codable {
     }
 
     func flush(includeFollows: Bool = true) async {
-        guard verified, readable, !authenticationPaused, Date() >= retryAfter else { return }
+        guard verified, readable, !authenticationPaused, now() >= retryAfter else { return }
         if let worker {
             await worker.value
             if error == nil, !blocked, account.progress.pending || (includeFollows && account.follows.pending) { await flush(includeFollows: includeFollows) }
             return
         }
         let token = epoch
+        let retried = retries
         let task = Task { [self] in
             defer { if epoch == token { worker = nil } }
             do {
@@ -518,6 +523,7 @@ private struct DurableRoot: Codable {
                     catch { try check(token); try record(error, progress: false) }
                 }
                 if !account.progress.pending && (!includeFollows || !account.follows.pending) && !blocked { error = nil }
+                if retries == retried { retries = 0 }
             } catch {
                 guard epoch == token, !Task.isCancelled else { return }
                 try? record(error, progress: true)
@@ -561,18 +567,14 @@ private struct DurableRoot: Codable {
         } while account.follows.pending
     }
     private func pauseIfUnauthenticated(_ failure: Error) {
-        if (failure as? APIError)?.statusCode == 401 { authenticationPaused = true; verified = false }
+        if failure.unauthenticated { authenticationPaused = true; verified = false }
     }
     private func record(_ failure: Error, progress: Bool) throws {
         error = failure.localizedDescription
-        if let apiError = failure as? APIError {
-            if apiError.statusCode == 401 { pauseIfUnauthenticated(failure); return }
-            retryAfter = Date().addingTimeInterval(max(2, apiError.retryAfter ?? 2))
-            if [400, 403, 404, 409, 413, 426].contains(apiError.statusCode) {
-                try update { if progress { $0.progress.blocked = apiError.code ?? "protocol_error" } else { $0.follows.blocked = apiError.code ?? "protocol_error" } }
-            }
-        } else if case DurableStateFailure.protocolViolation = failure {
-            try update { if progress { $0.progress.blocked = "protocol_error" } else { $0.follows.blocked = "protocol_error" } }
-        } else { retryAfter = Date().addingTimeInterval(2) }
+        if failure.unauthenticated { pauseIfUnauthenticated(failure); return }
+        retries += 1
+        retryAfter = now().addingTimeInterval(failure.retryDelay(failures: retries))
+        guard let fence = failure.stateFence, (progress ? account.progress.blocked : account.follows.blocked) == nil else { return }
+        try update { if progress { $0.progress.blocked = fence } else { $0.follows.blocked = fence } }
     }
 }

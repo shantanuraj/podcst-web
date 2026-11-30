@@ -347,8 +347,6 @@ final class EpisodeChaptersAPITests: XCTestCase {
             #"{"source":"embedded","chapters":[{"title":"Opening","start":-1},{"title":"Topic","start":15}]}"#,
             #"{"source":"shownotes","chapters":[{"title":"Opening","start":15},{"title":"Topic","start":15}]}"#,
             #"{"source":"shownotes","chapters":[{"title":"Opening","start":30},{"title":"Topic","start":15}]}"#,
-            #"{"source":"none","chapters":[{"title":"Opening","start":0},{"title":"Topic","start":15}]}"#,
-            #"{"source":"unknown","chapters":[]}"#,
         ]
         for body in payloads {
             GuestLibraryURLProtocol.handler = { pending in
@@ -360,6 +358,23 @@ final class EpisodeChaptersAPITests: XCTestCase {
             } catch {
                 XCTAssertEqual(error as? DurableStateFailure, .protocolViolation)
             }
+        }
+    }
+
+    func testSourcesWithoutATimelineReadAsNoChapters() async throws {
+        let (api, _) = fixture()
+        defer { api.clearSession(); GuestLibraryURLProtocol.handler = nil }
+        let payloads = [
+            #"{"source":"x-future","chapters":[{"title":"Opening","start":0},{"title":"Topic","start":15}],"x-future":{"added":true}}"#,
+            #"{"source":"x-future","chapters":[]}"#,
+            #"{"source":"none","chapters":[{"title":"Opening","start":0},{"title":"Topic","start":15}]}"#,
+        ]
+        for body in payloads {
+            GuestLibraryURLProtocol.handler = { pending in
+                pending.complete(.success((Data(body.utf8), [:])))
+            }
+            let result = try await api.chapters(for: episode())
+            XCTAssertEqual(result, EpisodeChapters(chapters: [], source: .none), body)
         }
     }
 

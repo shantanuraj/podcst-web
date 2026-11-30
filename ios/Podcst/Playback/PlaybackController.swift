@@ -956,7 +956,7 @@ public final class PlaybackController {
             guard !Task.isCancelled else { return }
             var metadata = await loader?(episode)
             if metadata == nil, !Task.isCancelled, let url = episode.audioURL {
-                let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: PublisherMedia.userAgent])
+                let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: ClientRules.userAgent])
                 metadata = await withTaskCancellationHandler {
                     await Self.chapters(in: asset)
                 } onCancel: {

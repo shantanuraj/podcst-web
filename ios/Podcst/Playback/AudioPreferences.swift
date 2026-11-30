@@ -74,9 +74,11 @@ final class AudioPreferences {
         onChange?()
     }
 
+    static func supports(_ options: AudioOptions) -> Bool { PlaybackController.supportedRates.contains(options.speed) }
+
     private static func validated(_ options: AudioOptions) -> AudioOptions {
         var result = options
-        if !PlaybackController.supportedRates.contains(options.speed) { result.speed = 1 }
+        if !supports(options) { result.speed = 1 }
         return result
     }
 

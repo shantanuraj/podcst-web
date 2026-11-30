@@ -35,14 +35,7 @@ final class ContractFixtureTests: XCTestCase {
             let data = try Data(contentsOf: root.appendingPathComponent(name))
             if try await consumeStandalone(data: data, name: name, fixture: fixture) { continue }
 
-            let credentials = ContractCredentials(value: "fixture-session")
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [ContractURLProtocol.self]
-            let api = APIClient(
-                baseURL: URL(string: "https://fixture-\(UUID().uuidString).example.test")!,
-                session: URLSession(configuration: configuration),
-                keychain: credentials
-            )
+            let api = contractClient()
             var responses = [ContractResponse(status: fixture.status, data: data)]
             if name == "auth-email-login.verified.json" {
                 responses.append(ContractResponse(status: 200, data: try Data(contentsOf: root.appendingPathComponent("auth-session.user.json"))))
@@ -63,6 +56,7 @@ final class ContractFixtureTests: XCTestCase {
                 failure = error
             }
 
+            XCTAssertEqual(api.updateRequired, name == "auth-session.update-required.json", name)
             if (200..<300).contains(fixture.status) && fixture.type != "ContentReadiness" {
                 XCTAssertNil(failure, "\(name): \(String(describing: failure))")
             } else {
@@ -76,13 +70,157 @@ final class ContractFixtureTests: XCTestCase {
                 }
             }
 
-            let request = try XCTUnwrap(ContractURLProtocol.requests().first, name)
-            let parts = fixture.endpoint.split(separator: " ", maxSplits: 1).map(String.init)
-            XCTAssertEqual(request.httpMethod, parts[0], name)
-            let path = (request.url?.path ?? "").split(separator: "/", omittingEmptySubsequences: false)
-            let template = parts[1].split(separator: "/", omittingEmptySubsequences: false)
-            XCTAssertTrue(path.count == template.count && zip(path, template).allSatisfy { $1.hasPrefix(":") || $0 == $1 }, "\(name): \(request.url?.path ?? "")")
+            try assertRequest(fixture, name)
         }
+    }
+
+    func testFutureServerBodiesAreReadConservatively() async throws {
+        let root = contractRoot().appendingPathComponent("fixtures/future")
+        let index = try JSONDecoder().decode([String: APIFixture].self, from: Data(contentsOf: root.appendingPathComponent("index.json")))
+        let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).map(\URL.lastPathComponent).filter { $0 != "index.json" }
+        XCTAssertEqual(Set(files), Set(index.keys))
+        let scope = StateScope(accountId: "3f9a6c2e8b1d4f7a0c5e9b2d6a8f1c3e7b4d0a92", generation: "17adbd84-d0e4-4e2d-ad9f-b084efee3211")
+        let client = "a7a2e014-b64f-4487-9c92-71cd59fc0cf7"
+        let starred = "0c339753-cb50-477c-843e-e641b414a060"
+
+        for name in index.keys.sorted() {
+            let fixture = index[name]!
+            let api = contractClient()
+            ContractURLProtocol.install([ContractResponse(status: fixture.status, data: try Data(contentsOf: root.appendingPathComponent(name)))])
+            defer {
+                ContractURLProtocol.reset()
+                api.clearSession()
+            }
+            switch name {
+            case "feed-episodes.json":
+                let page = try await api.episodes(podcastID: 900001)
+                XCTAssertEqual(page.freshness?.content, .missing)
+                XCTAssertEqual(page.freshness?.state, .unavailable)
+                XCTAssertNil(page.freshness?.recheckDelay(startedAt: Date()))
+                XCTAssertEqual(page.episodes.map(\.id), [910001])
+            case "feed-refresh.json":
+                let refreshed = try await api.refresh(podcastID: 1)
+                XCTAssertEqual(refreshed.freshness.content, .missing)
+                XCTAssertEqual(refreshed.freshness.state, .unavailable)
+            case "subscriptions.json":
+                let podcasts = try await api.subscriptions()
+                XCTAssertEqual(podcasts.map(\.id), [900001])
+                XCTAssertEqual(podcasts.first?.freshness?.state, .unavailable)
+                XCTAssertEqual(podcasts.first?.episodes.map(\.id), [910001])
+            case "follow-state.json":
+                let snapshot = try await api.followState()
+                XCTAssertEqual(snapshot.items.map(\.availability), [.available, .unavailable])
+            case "follow-changes.json":
+                let acknowledgement = try await api.changeFollows(StateBatch(protocol: 1, accountId: scope.accountId, generation: scope.generation, clientId: client, sequence: StateID("1"), changes: [StateFollowChange(podcastId: StateID("910001"), followed: true)]))
+                XCTAssertEqual(acknowledgement.results.map(\.status), [.unchanged])
+            case "follow-resolution.json":
+                let resolution = try await api.resolveFollows(["https://one.example/feed.xml", "https://two.example/feed.xml", "https://three.example/feed.xml"], scope: scope)
+                XCTAssertEqual(resolution.items.map(\.status), [.resolved, .unavailable, .retry])
+                XCTAssertEqual(resolution.items.map { $0.followed?.value }, ["910001", nil, nil])
+                XCTAssertEqual(resolution.items.map(\.retrySeconds), [nil, nil, FeedLimits.current.imports.retrySeconds])
+            case "progress-changes.json":
+                let acknowledgement = try await api.changeProgress(StateBatch(protocol: 1, accountId: scope.accountId, generation: scope.generation, clientId: client, sequence: StateID("1"), changes: [StateProgressChange(episodeId: StateID("910001"), positionSeconds: 12, completed: false)]))
+                XCTAssertEqual(acknowledgement.results.map(\.status), [.unchanged])
+            case "progress-changes.refused.json":
+                do {
+                    _ = try await api.changeProgress(StateBatch(protocol: 1, accountId: scope.accountId, generation: scope.generation, clientId: client, sequence: StateID("1"), changes: [StateProgressChange(episodeId: StateID("910001"), positionSeconds: 12, completed: false)]))
+                    XCTFail("A refusal is not an acknowledgement")
+                } catch {
+                    XCTAssertEqual((error as? APIError)?.statusCode, fixture.status)
+                    XCTAssertEqual((error as? APIError)?.code, "x-future")
+                    XCTAssertNil(error.stateFence)
+                    XCTAssertFalse(error.unauthenticated)
+                    XCTAssertFalse(api.updateRequired)
+                }
+            case "progress-state.json":
+                let snapshot = try await api.progressState()
+                XCTAssertEqual(snapshot.items.map { $0.progress?.positionSeconds }, [12])
+            case "lists.json":
+                let lists = try await api.lists().lists
+                XCTAssertEqual(lists.count, 2)
+                XCTAssertEqual(lists.filter { $0.kind == "starred" }.map(\.id), [starred])
+            case "list-items.membership.json":
+                let snapshot = try await api.listMembership(id: starred)
+                XCTAssertEqual(snapshot.items.map(\.availability), [.available, .unavailable])
+            case "list-items.episodes.json":
+                let page = try await api.listEpisodes(id: starred)
+                XCTAssertEqual(page.items.map(\.membership.availability), [.available, .unavailable])
+                XCTAssertEqual(page.items.first?.freshness?.state, .unavailable)
+                XCTAssertEqual(page.items.map { $0.episode?.id }, [910001, nil])
+            case "list-changes.json":
+                let acknowledgement = try await api.changeList(id: starred, batch: ListBatch(scope: scope, clientId: client, sequence: "9007199254740993", changes: [ListChange(op: .add, episodeId: 910001), ListChange(op: .remove, episodeId: 910002), ListChange(op: .add, episodeId: 910003)]))
+                XCTAssertEqual(acknowledgement.results.map(\.status), [.applied, .unchanged, .notFound])
+            case "account.json":
+                let account = try await api.account()
+                XCTAssertEqual(account.passkeys.count, 1)
+                XCTAssertEqual(account.preferences?.speed, 3)
+                XCTAssertEqual(account.preferences.map { AudioPreferences.supports($0) }, false)
+            case "deletion-status.json":
+                let outcome = try await api.deletionStatus(receipt: String(repeating: "r", count: 43))
+                XCTAssertEqual(outcome.status, .unknown)
+            default: XCTFail("Unmapped future fixture \(name)")
+            }
+            try assertRequest(fixture, name)
+        }
+    }
+
+    func testUnknownWireValuesReadAsTheirContractSubstitute() throws {
+        struct Table: Decodable {
+            struct Field: Decodable { let known: [String]; let unknown: String }
+            let placeholder: String
+            let fields: [String: Field]
+        }
+        func read<Value: WireValue>(_ type: Value.Type, _ raw: String) throws -> String {
+            try JSONDecoder().decode(type, from: JSONEncoder().encode(raw)).rawValue
+        }
+        let readers: [String: (String) throws -> String] = [
+            "freshness.content": { try read(FeedFreshness.Content.self, $0) },
+            "freshness.state": { try read(FeedFreshness.State.self, $0) },
+            "resolutionItem.status": { try read(FeedResolutionItem.Status.self, $0) },
+            "acknowledgement.status": { try read(StateResult.self, $0) },
+            "follow.availability": { try read(StateFollowItem.Availability.self, $0) },
+            "listItem.availability": { try read(ListAvailability.self, $0) },
+            "deletion.status": { try read(DeletionOutcome.Status.self, $0) },
+            "chapters.source": { try read(EpisodeChapters.Source.self, $0) },
+        ]
+        let table = try JSONDecoder().decode(Table.self, from: contractData("api/unknown-values.json"))
+        XCTAssertEqual(Set(readers.keys), Set(table.fields.keys))
+        for (name, field) in table.fields {
+            let reader = try XCTUnwrap(readers[name], name)
+            for value in field.known { XCTAssertEqual(try reader(value), value, name) }
+            XCTAssertEqual(try reader(table.placeholder), field.unknown, name)
+        }
+    }
+
+    func testUpdateStateStandsUntilTheRefusedRequestSucceedsAndKeepsTheSession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            ContractURLProtocol.reset()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let user = User(id: "fixture-account", email: "fixture@example.test")
+        try JSONEncoder().encode(user).write(to: directory.appendingPathComponent("session.json"))
+        let api = contractClient()
+        let session = SessionStore(api: api, storageURL: directory.appendingPathComponent("session.json"))
+        let refusal = ContractResponse(status: 426, data: try contractData("fixtures/api/auth-session.update-required.json"))
+        let signedIn = ContractResponse(status: 200, data: try JSONEncoder().encode(["user": user]))
+        XCTAssertFalse(api.updateRequired)
+
+        ContractURLProtocol.install([refusal, ContractResponse(status: 200, data: try contractData("fixtures/api/top.us.json")), ContractResponse(status: 503, data: Data("{}".utf8)), signedIn])
+        await session.restore()
+        XCTAssertTrue(api.updateRequired)
+        XCTAssertEqual(session.user, user)
+        XCTAssertTrue(api.hasSession)
+        XCTAssertTrue(session.accountWorkAllowed)
+
+        _ = try await api.refreshTop(locale: "fixture-\(UUID().uuidString)")
+        XCTAssertTrue(api.updateRequired)
+        await session.restore()
+        XCTAssertTrue(api.updateRequired)
+        await session.restore()
+        XCTAssertFalse(api.updateRequired)
+        XCTAssertEqual(session.user, user)
     }
 
     func testStrictCatalogueWireAndNumericStarBridgeAreSeparate() async throws {
@@ -217,7 +355,7 @@ final class ContractFixtureTests: XCTestCase {
         for fixture in fixtures {
             let name = try XCTUnwrap(fixture["name"] as? String)
             let shape = try XCTUnwrap(fixture["shape"] as? String)
-            let valid = try XCTUnwrap(fixture["valid"] as? Bool)
+            let valid = try XCTUnwrap(fixture["valid"] as? Bool) || fixture["reads"] as? Bool == true
             let value = try JSONSerialization.data(withJSONObject: XCTUnwrap(fixture["value"]))
             let decode = {
                 switch shape {
@@ -380,10 +518,19 @@ final class ContractFixtureTests: XCTestCase {
         XCTAssertEqual(rules.media.minimumDownloadBytes, DownloadedMediaFile.minimumBytes)
         XCTAssertEqual(rules.media.minimumTextDownloadBytes, DownloadedMediaFile.minimumTextBytes)
         let version = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        let build = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
         XCTAssertFalse(version.isEmpty)
-        let userAgent = rules.media.userAgent.replacingOccurrences(of: "{version}", with: version).replacingOccurrences(of: "{platform}", with: "iOS")
-        XCTAssertEqual(PublisherMedia.userAgent, userAgent)
+        XCTAssertGreaterThan(try XCTUnwrap(Int(build)), 0)
+        let userAgent = rules.client.userAgent.replacingOccurrences(of: "{version}", with: version).replacingOccurrences(of: "{platform}", with: "iOS").replacingOccurrences(of: "{build}", with: build)
+        XCTAssertEqual(ClientRules.userAgent, userAgent)
         XCTAssertEqual(PublisherMedia.request(URL(string: "https://example.com/episode.mp3")!).value(forHTTPHeaderField: "User-Agent"), userAgent)
+        XCTAssertEqual(ClientRules.current.sync.foregroundTickSeconds, rules.sync.foregroundTickSeconds)
+        XCTAssertEqual(ClientRules.current.sync.idleRefreshSeconds, rules.sync.idleRefreshSeconds)
+        let retry = ClientRules.current.sync.retry
+        XCTAssertEqual((1...8).map { retry.delay(failures: $0, advised: nil) }, [2, 4, 8, 16, 32, 60, 60, 60])
+        XCTAssertEqual(retry.delay(failures: 1, advised: 120), 120)
+        XCTAssertEqual(retry.delay(failures: 6, advised: 5), 60)
+        XCTAssertEqual(retry.delay(failures: 1, advised: 1_000_000), rules.sync.retry.adviceLimitSeconds)
     }
 
     func testReleaseVectorsMatch() throws {
@@ -503,6 +650,27 @@ final class ContractFixtureTests: XCTestCase {
         }
     }
 
+    private func contractClient() -> APIClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ContractURLProtocol.self]
+        return APIClient(
+            baseURL: URL(string: "https://fixture-\(UUID().uuidString).example.test")!,
+            session: URLSession(configuration: configuration),
+            keychain: ContractCredentials(value: "fixture-session")
+        )
+    }
+
+    private func assertRequest(_ fixture: APIFixture, _ name: String) throws {
+        let request = try XCTUnwrap(ContractURLProtocol.requests().first, name)
+        let parts = fixture.endpoint.split(separator: " ", maxSplits: 1).map(String.init)
+        XCTAssertEqual(request.httpMethod, parts[0], name)
+        let path = (request.url?.path ?? "").split(separator: "/", omittingEmptySubsequences: false)
+        let template = parts[1].split(separator: "/", omittingEmptySubsequences: false)
+        XCTAssertTrue(path.count == template.count && zip(path, template).allSatisfy { $1.hasPrefix(":") || $0 == $1 }, "\(name): \(request.url?.path ?? "")")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Podcst-Client"), "native", name)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), ClientRules.userAgent, name)
+    }
+
     private func contractRoot() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -527,9 +695,14 @@ final class ContractFixtureTests: XCTestCase {
 private struct PlaybackRules: Decodable {
     struct Step: Decodable { let pausedSeconds: TimeInterval; let seconds: TimeInterval }
     struct Resume: Decodable { let rewind: [Step] }
-    struct Media: Decodable { let minimumDownloadBytes: Int64; let minimumTextDownloadBytes: Int64; let userAgent: String }
+    struct Media: Decodable { let minimumDownloadBytes: Int64; let minimumTextDownloadBytes: Int64 }
+    struct Client: Decodable { let userAgent: String }
+    struct Retry: Decodable { let adviceLimitSeconds: TimeInterval }
+    struct Sync: Decodable { let foregroundTickSeconds: TimeInterval; let idleRefreshSeconds: TimeInterval; let retry: Retry }
     let resume: Resume
     let media: Media
+    let client: Client
+    let sync: Sync
 }
 
 private struct APIFixture: Decodable {

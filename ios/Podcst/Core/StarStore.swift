@@ -43,7 +43,7 @@ private struct StarScope: Codable {
     var episodes: [Int: Episode] = [:]
     var queued: [StarIntent] = []
     var flight: StarFlight?
-    var blocked: Int?
+    var blocked: String?
     var failures: Set<Int> = []
     var freshness: [Int: FeedFreshness] = [:]
     enum CodingKeys: String, CodingKey { case scope, unresolved, clientId, sequence, listId, snapshot, episodes, queued, flight, blocked, failures }
@@ -98,7 +98,8 @@ private struct StarScope: Codable {
 
     mutating func adopt(_ next: StateScope, list: String) throws {
         if let scope, scope != next {
-            guard scope.accountId == next.accountId, flight == nil, queued.isEmpty, (unresolved ?? []).isEmpty else { throw StarFailure.protocolViolation }
+            guard scope.accountId == next.accountId else { throw StarFailure.protocolViolation }
+            guard flight == nil, queued.isEmpty, (unresolved ?? []).isEmpty else { throw DurableStateFailure.recoveryRequired }
             self = StarScope()
         }
         guard blocked == nil else { return }
@@ -288,7 +289,7 @@ final class StarStore {
         else if !state.failures.isEmpty { error = state.failures.count == 1 ? "1 episode couldn’t be starred because it’s no longer available." : "\(state.failures.count) episodes couldn’t be starred because they’re no longer available." }
     }
 
-    func poll() async { if pending || now().timeIntervalSince(lastSync) >= 60 { await refresh() } }
+    func poll() async { if pending || now().timeIntervalSince(lastSync) >= ClientRules.current.sync.idleRefreshSeconds { await refresh() } }
 
     func retry() async {
         nextAttempt = .distantPast
@@ -327,21 +328,15 @@ final class StarStore {
                     try check(token)
                     try update { try $0.freeze() }
                     if let flight = state.flight, flight.acknowledgement == nil {
-                        do {
-                            let ack: ListAcknowledgement
-                            if flight.batch.scope == nil {
-                                guard let scope = state.scope else { throw StarFailure.protocolViolation }
-                                ack = try await api.migrateList(id: id, batch: flight.batch, scope: scope)
-                            } else {
-                                ack = try await api.changeList(id: id, batch: flight.batch)
-                            }
-                            try check(token)
-                            try update { try $0.acknowledge(ack) }
-                        } catch {
-                            try check(token)
-                            if let failure = error as? APIError, [400, 404, 409, 413, 426].contains(failure.statusCode) { try update { $0.blocked = failure.statusCode } }
-                            throw error
+                        let ack: ListAcknowledgement
+                        if flight.batch.scope == nil {
+                            guard let scope = state.scope else { throw StarFailure.protocolViolation }
+                            ack = try await api.migrateList(id: id, batch: flight.batch, scope: scope)
+                        } else {
+                            ack = try await api.changeList(id: id, batch: flight.batch)
                         }
+                        try check(token)
+                        try update { try $0.acknowledge(ack) }
                     }
                     let snapshot = try await api.listMembership(id: id)
                     try check(token)
@@ -363,16 +358,15 @@ final class StarStore {
                 publish()
             } catch {
                 guard token == generation, !Task.isCancelled else { return }
-                if case StarFailure.protocolViolation = error { try? update { $0.blocked = 409 } }
-                if case DurableStateFailure.protocolViolation = error { try? update { $0.blocked = 409 } }
-                if let failure = error as? APIError, [401, 403].contains(failure.statusCode) {
+                if let fence = error.stateFence, state.blocked == nil { try? update { $0.blocked = fence } }
+                if error.unauthenticated {
                     authenticationPaused = true
                     ready = false
                     stars = []
                     try? update { $0.episodes = [:]; $0.snapshot = nil }
                 }
                 attempts += 1
-                nextAttempt = now().addingTimeInterval(max((error as? APIError)?.retryAfter ?? 0, min(60, pow(2, Double(min(attempts, 6))))))
+                nextAttempt = now().addingTimeInterval(error.retryDelay(failures: attempts))
                 self.error = state.flight != nil || !state.queued.isEmpty ? "Couldn’t sync starred episodes. Your changes are saved on this device." : nil
                 publish()
             }

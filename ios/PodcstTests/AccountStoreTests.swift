@@ -44,6 +44,45 @@ final class AccountStoreTests: XCTestCase {
         XCTAssertEqual(ContractURLProtocol.requests().count, 2)
     }
 
+    func testServerDefaultsThisBuildCannotRepresentAreNeitherAdoptedNorOverwritten() async throws {
+        let (store, preferences, _) = signedIn([account(#"{"speed":3,"volumeBoost":true,"trimSilence":false,"x-future":{"added":true}}"#)])
+        await store.load(accountID: "u1")
+        XCTAssertEqual(preferences.defaults, AudioOptions(speed: 0.75))
+        XCTAssertEqual(store.account?.preferences?.speed, 3)
+        preferences.set(AudioOptions(speed: 1.5, effects: AudioEffects(volumeBoost: true)))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(ContractURLProtocol.requests().map(\.httpMethod), ["GET"])
+
+        ContractURLProtocol.install([account(#"{"speed":3,"volumeBoost":true,"trimSilence":false}"#)])
+        await store.load(accountID: "u1")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(ContractURLProtocol.requests().map(\.httpMethod), ["GET"])
+        XCTAssertEqual(preferences.defaults.speed, 1.5)
+
+        ContractURLProtocol.install([account(#"{"speed":2,"volumeBoost":false,"trimSilence":true}"#)])
+        await store.load(accountID: "u1")
+        XCTAssertEqual(preferences.defaults, AudioOptions(speed: 2, effects: AudioEffects(trimSilence: true)))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(ContractURLProtocol.requests().map(\.httpMethod), ["GET"])
+    }
+
+    func testAPendingUploadWaitsWhileServerDefaultsAreNotUnderstood() async throws {
+        let (store, preferences, _) = signedIn([
+            account(#"{"speed":0.75,"volumeBoost":false,"trimSilence":false}"#),
+            ContractResponse(status: 503, data: Data("{}".utf8)),
+        ])
+        await store.load(accountID: "u1")
+        preferences.set(AudioOptions(speed: 1.5))
+        _ = try await request(at: 1)
+        try await Task.sleep(for: .milliseconds(100))
+
+        ContractURLProtocol.install([account(#"{"speed":3,"volumeBoost":false,"trimSilence":false}"#)])
+        await store.load(accountID: "u1")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(ContractURLProtocol.requests().map(\.httpMethod), ["GET"])
+        XCTAssertEqual(preferences.defaults.speed, 1.5)
+    }
+
     func testRemovingAPasskeyDropsItFromTheAccount() async throws {
         let (store, _, _) = signedIn([account(#"{"speed":1,"volumeBoost":false,"trimSilence":false}"#), response(#"{"success":true}"#)])
         await store.load(accountID: "u1")

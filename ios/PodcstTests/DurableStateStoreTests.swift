@@ -5,8 +5,8 @@ import XCTest
     private var directory: URL!
     override func setUp() async throws { directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
     override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
-    private func store(_ server: StateServer, save: ((Data, URL) throws -> Void)? = nil) -> DurableStateStore {
-        DurableStateStore(directory: directory, api: server, save: save)
+    private func store(_ server: StateServer, save: ((Data, URL) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) -> DurableStateStore {
+        DurableStateStore(directory: directory, api: server, save: save, now: now)
     }
 
     func testImportRetryDeadlinesSurviveRestartWithoutChangingOtherAccountWork() async throws {
@@ -342,6 +342,7 @@ import XCTest
         try await state.activate(accountID: "a")
         await state.flush()
         XCTAssertTrue(state.blocked)
+        XCTAssertEqual((try savedAccount()["progress"] as? NSDictionary)?["blocked"] as? String, "recovery_required")
         let count = api.progressBatches.count
         state = store(api)
         try await state.activate(accountID: "a")
@@ -363,19 +364,190 @@ import XCTest
         XCTAssertTrue(api.progressBatches.isEmpty)
     }
 
-    func testStaleReadAndOrderedResultMismatchCannotConsumeFlight() async throws {
+    func testStaleReadAndOrderedResultMismatchCannotConsumeFlightOrFenceIt() async throws {
         for malformed in [false, true] {
             directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let api = StateServer()
             api.stale = !malformed; api.malformedAck = malformed
-            let state = store(api)
+            var state = store(api)
             try await state.activate(accountID: "a")
             try state.setProgress(id: 1, position: 90, event: .checkpoint)
             await state.flush()
-            XCTAssertTrue(state.pending); XCTAssertTrue(state.blocked)
+            XCTAssertTrue(state.pending); XCTAssertFalse(state.blocked)
             XCTAssertEqual(state.position(1)?.positionSeconds, 90)
+            XCTAssertNil((try savedAccount()["progress"] as? NSDictionary)?["blocked"])
+            api.stale = false; api.malformedAck = false; api.progressAcks = [:]
+            state = store(api)
+            try await state.activate(accountID: "a")
+            await state.flush()
+            XCTAssertFalse(state.pending); XCTAssertFalse(state.blocked)
+            XCTAssertEqual(api.progressBatches.count, malformed ? 2 : 1)
+            XCTAssertEqual(api.progressBatches.first, api.progressBatches.last)
             try FileManager.default.removeItem(at: directory)
         }
+    }
+
+    func testRefusalsThatAreNotFencesRetryTheIdenticalBatchAndPersistNothing() async throws {
+        let refusals: [Error] = [
+            APIError(statusCode: 400, message: "Invalid state changes", code: "invalid_request"),
+            APIError(statusCode: 403, message: "Request not permitted", code: "request_forbidden"),
+            APIError(statusCode: 404, message: "Not found", code: "not_found"),
+            APIError(statusCode: 413, message: "State request too large", code: "request_too_large"),
+            APIError(statusCode: 426, message: "Update Podcst to keep using this app", code: "update_required"),
+            APIError(statusCode: 409, message: "Conflict"),
+            APIError(statusCode: 422, message: "State change refused", code: "x-future"),
+            DurableStateFailure.protocolViolation,
+            URLError(.timedOut),
+        ]
+        for resource in ["progress", "follows"] {
+            for refusal in refusals {
+                directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                let api = StateServer()
+                var clock = Date(timeIntervalSince1970: 1_000)
+                let state = store(api, now: { clock })
+                try await state.activate(accountID: "a")
+                if resource == "progress" { try state.setProgress(id: 1, position: 90, event: .played) }
+                else { try state.setFollow(Podcast(id: 1, feed: "fixture", title: "Fixture"), followed: true) }
+                api.failure = refusal
+                await state.flush()
+                let sent = { resource == "progress" ? api.progressBatches.count : api.followBatches.count }
+                XCTAssertEqual(sent(), 1, "\(resource) \(refusal)")
+                XCTAssertTrue(state.pending)
+                XCTAssertFalse(state.blocked)
+                XCTAssertNotNil(state.error)
+                let stream = try XCTUnwrap(try savedAccount()[resource] as? NSDictionary)
+                XCTAssertNil(stream["blocked"])
+                XCTAssertNotNil(stream["flight"])
+                await state.flush()
+                XCTAssertEqual(sent(), 1)
+                api.failure = nil
+                clock += 2
+                await state.flush()
+                XCTAssertEqual(sent(), 2)
+                if resource == "progress" { XCTAssertEqual(api.progressBatches[0], api.progressBatches[1]) }
+                else { XCTAssertEqual(api.followBatches[0], api.followBatches[1]) }
+                XCTAssertFalse(state.pending)
+                XCTAssertNil(state.error)
+                try FileManager.default.removeItem(at: directory)
+            }
+        }
+    }
+
+    func testServerFencesPersistTheirCodeAndSendNothingMore() async throws {
+        for resource in ["progress", "follows"] {
+            for code in ["sequence_conflict", "recovery_required", "account_mismatch"] {
+                directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                let api = StateServer()
+                var state = store(api)
+                try await state.activate(accountID: "a")
+                if resource == "progress" { try state.setProgress(id: 1, position: 90, event: .played) }
+                else { try state.setFollow(Podcast(id: 1, feed: "fixture", title: "Fixture"), followed: true) }
+                api.failure = APIError(statusCode: 200, message: "State stream is blocked", code: code)
+                await state.flush()
+                XCTAssertTrue(state.blocked, code)
+                XCTAssertTrue(state.pending)
+                XCTAssertEqual((try savedAccount()[resource] as? NSDictionary)?["blocked"] as? String, code)
+                let frozen = try XCTUnwrap((try savedAccount()[resource] as? NSDictionary)?["flight"] as? NSDictionary)
+                api.failure = nil
+                state = store(api)
+                try await state.activate(accountID: "a")
+                await state.flush()
+                XCTAssertEqual(api.progressBatches.count + api.followBatches.count, 1)
+                XCTAssertTrue(state.blocked)
+                XCTAssertEqual((try savedAccount()[resource] as? NSDictionary)?["flight"] as? NSDictionary, frozen)
+                try FileManager.default.removeItem(at: directory)
+            }
+        }
+    }
+
+    func testRetryBacksOffAndHonoursServerAdvice() async throws {
+        let api = StateServer()
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let state = store(api, now: { clock })
+        try await state.activate(accountID: "a")
+        try state.setProgress(id: 1, position: 90, event: .played)
+        api.failure = APIError(statusCode: 503, message: "State unavailable", code: "unavailable")
+        for (wait, sent) in [(0.0, 1), (1.5, 1), (0.5, 2), (3.5, 2), (0.5, 3), (7.5, 3), (0.5, 4)] {
+            clock += wait
+            await state.flush()
+            XCTAssertEqual(api.progressBatches.count, sent)
+        }
+        api.failure = APIError(statusCode: 429, message: "Too many requests", code: "rate_limited", retryAfter: 120)
+        clock += 16
+        await state.flush()
+        XCTAssertEqual(api.progressBatches.count, 5)
+        clock += 119
+        await state.flush()
+        XCTAssertEqual(api.progressBatches.count, 5)
+        api.failure = APIError(statusCode: 429, message: "Too many requests", code: "rate_limited", retryAfter: 1_000_000)
+        clock += 1
+        await state.flush()
+        XCTAssertEqual(api.progressBatches.count, 6)
+        api.failure = nil
+        clock += 86_399
+        await state.flush()
+        XCTAssertEqual(api.progressBatches.count, 6)
+        clock += 1
+        await state.flush()
+        XCTAssertEqual(api.progressBatches.count, 7)
+        XCTAssertTrue(api.progressBatches.allSatisfy { $0 == api.progressBatches[0] })
+        XCTAssertFalse(state.pending)
+        try state.setProgress(id: 1, position: 12, event: .replay)
+        api.failure = URLError(.timedOut)
+        await state.flush()
+        clock += 2
+        api.failure = nil
+        await state.flush()
+        XCTAssertEqual(api.progressBatches.count, 9)
+        XCTAssertFalse(state.pending)
+    }
+
+    func testUpdateRequiredKeepsTheFrozenBatchAndResumesWhenTheServerAcceptsIt() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ContractURLProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://state-\(UUID().uuidString).example.test")!, session: URLSession(configuration: configuration), keychain: ContractCredentials(value: "fixture-session"))
+        defer { ContractURLProtocol.reset() }
+        let generation = "17adbd84-d0e4-4e2d-ad9f-b084efee3211"
+        func response(_ body: String, status: Int = 200) -> ContractResponse { ContractResponse(status: status, data: Data(body.utf8)) }
+        func snapshot(_ revision: Int, _ items: String = "") -> ContractResponse {
+            response(#"{"protocol":1,"accountId":"a","generation":"\#(generation)","revision":"\#(revision)","items":[\#(items)]}"#)
+        }
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let state = DurableStateStore(directory: directory, api: api, now: { clock })
+        try await state.activate(accountID: "a", verifiedAccountID: "a")
+        try state.setProgress(id: 1, position: 90, event: .played)
+
+        ContractURLProtocol.install([snapshot(0), response(#"{"code":"update_required","message":"Update Podcst to keep using this app"}"#, status: 426), snapshot(0)])
+        await state.flush()
+        XCTAssertTrue(api.updateRequired)
+        XCTAssertTrue(state.pending)
+        XCTAssertFalse(state.blocked)
+        XCTAssertEqual(state.position(1)?.positionSeconds, 90)
+        let stream = try XCTUnwrap(try savedAccount()["progress"] as? NSDictionary)
+        XCTAssertNil(stream["blocked"])
+        let refused = try XCTUnwrap(ContractURLProtocol.requests().first { $0.httpMethod == "PUT" })
+        let frozen = try XCTUnwrap(JSONSerialization.jsonObject(with: body(refused)) as? NSDictionary)
+        XCTAssertEqual(frozen, stream["flight"] as? NSDictionary)
+
+        let progress = #"{"episodeId":"1","progress":{"positionSeconds":90,"completed":true,"revision":"1","updatedAtMs":null}}"#
+        let acknowledgement = #"{"protocol":1,"accountId":"a","generation":"\#(generation)","clientId":"\#(frozen["clientId"] as? String ?? "")","sequence":"1","revision":"1","results":[{"episodeId":"1","status":"applied"}]}"#
+        ContractURLProtocol.install([snapshot(0), response(acknowledgement), snapshot(1, progress), snapshot(0)])
+        clock += 2
+        await state.flush()
+        XCTAssertFalse(api.updateRequired)
+        XCTAssertFalse(state.pending)
+        XCTAssertNil(state.error)
+        let accepted = try XCTUnwrap(ContractURLProtocol.requests().first { $0.httpMethod == "PUT" })
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: body(accepted)) as? NSDictionary, frozen)
+    }
+
+    private func body(_ request: URLRequest) throws -> Data {
+        if let data = request.httpBody { return data }
+        let stream = try XCTUnwrap(request.httpBodyStream)
+        stream.open(); defer { stream.close() }
+        var data = Data(); var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable { let count = stream.read(&buffer, maxLength: buffer.count); if count <= 0 { break }; data.append(buffer, count: count) }
+        return data
     }
 
     func testCompletionRequiresEndedOrPlayedAndReplayClearsIt() async throws {
@@ -507,7 +679,7 @@ import XCTest
         var account = try XCTUnwrap(accounts["a"])
         for name in ["progress", "follows"] {
             var stream = try XCTUnwrap(account[name] as? [String: Any])
-            stream["blocked"] = "protocol_error"
+            stream["blocked"] = "sequence_conflict"
             account[name] = stream
         }
         accounts["a"] = account
@@ -557,7 +729,7 @@ import XCTest
         XCTAssertEqual(state.pendingImportFeeds, ["https://example.invalid/pending"])
     }
 
-    func testSameGenerationProbeCannotClearAProtocolBlock() async throws {
+    func testSameGenerationProbeCannotClearAFence() async throws {
         let api = StateServer()
         var state = store(api)
         try await state.activate(accountID: "a")
@@ -743,7 +915,7 @@ import XCTest
         try await state.activate(accountID: "a")
         await state.flush()
         XCTAssertFalse(state.canUseSyncedState)
-        do { try await state.useSyncedState(); XCTFail("Same-generation protocol blocks cannot be reset") } catch {}
+        do { try await state.useSyncedState(); XCTFail("Same-generation fences cannot be reset") } catch {}
         XCTAssertTrue(state.blocked)
     }
 
@@ -908,6 +1080,7 @@ import XCTest
     var stale = false
     var malformedAck = false
     var status: Int?
+    var failure: Error?
     var sessionStatus: Int?
     var readStatus: Int?
     var beforeProgress: (() -> Void)?
@@ -941,6 +1114,7 @@ import XCTest
     func changeProgress(_ batch: StateBatch<StateProgressChange>) async throws -> StateAcknowledgement<StateProgressResult> {
         progressBatches.append(batch)
         beforeProgress?()
+        if let failure { throw failure }
         if let status { throw APIError(statusCode: status, message: "Synthetic failure") }
         if batch.generation != generation { throw APIError(statusCode: 409, message: "Recovery required", code: "recovery_required") }
         let key = batch.clientId + ":" + batch.sequence.value
@@ -953,6 +1127,7 @@ import XCTest
     }
     func changeFollows(_ batch: StateBatch<StateFollowChange>) async throws -> StateAcknowledgement<StateFollowResult> {
         followBatches.append(batch)
+        if let failure { throw failure }
         let key = batch.clientId + ":" + batch.sequence.value
         if let ack = followAcks[key] { return ack }
         for change in batch.changes {

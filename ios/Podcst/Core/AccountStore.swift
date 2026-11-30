@@ -26,7 +26,9 @@ final class AccountStore {
         }
         guard let accountID, let account = try? await api.account(), current(accountID) else { return }
         self.account = account
-        if let server = account.preferences, !pending {
+        if let server = account.preferences, !AudioPreferences.supports(server) {
+            synced = nil
+        } else if let server = account.preferences, !pending {
             synced = server
             preferences.set(server)
         } else {

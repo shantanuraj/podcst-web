@@ -14,6 +14,8 @@ public final class APIClient: PodcastDetailService {
     private var sessionCookie: String?
     private var currentUserID: String?
     private var sessionRevision = UUID()
+    private var refusedRequest: String?
+    var updateRequired: Bool { refusedRequest != nil }
     var hasSession: Bool { sessionCookie?.isEmpty == false }
     var deletionBlocked: ((String) -> Bool)?
     var accountID: String? { currentUserID }
@@ -267,8 +269,8 @@ public final class APIClient: PodcastDetailService {
         }
         let raw: RawEpisodeChapters = try await get(path: "/api/episodes/\(id)/chapters", cachePolicy: .reloadIgnoringLocalCacheData)
         try Task.checkCancellation()
-        let chapters = raw.chapters.map { Chapter(title: $0.title, start: $0.start) }
-        guard raw.source == .none ? chapters.isEmpty : chapters.count >= 2,
+        let chapters = raw.source == .none ? [] : raw.chapters.map { Chapter(title: $0.title, start: $0.start) }
+        guard raw.source == .none || chapters.count >= 2,
               chapters.allSatisfy({ $0.start.isFinite && $0.start >= 0 }),
               zip(chapters, chapters.dropFirst()).allSatisfy({ $0.start < $1.start }) else {
             throw DurableStateFailure.protocolViolation
@@ -424,8 +426,7 @@ public final class APIClient: PodcastDetailService {
     public func signOut() async {
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/auth/logout"))
         request.httpMethod = "POST"
-        request.httpShouldHandleCookies = false
-        request.setValue("native", forHTTPHeaderField: "X-Podcst-Client")
+        request.identifyClient()
         if let sessionCookie { request.setValue("session=\(sessionCookie)", forHTTPHeaderField: "Cookie") }
         clearSession()
         _ = try? await session.data(for: request)
@@ -638,9 +639,8 @@ public final class APIClient: PodcastDetailService {
         guard let url = components?.url else { throw APIError(statusCode: 0, message: "Invalid API URL") }
         var request = URLRequest(url: url, cachePolicy: cachePolicy)
         request.httpMethod = method
-        request.httpShouldHandleCookies = false
+        request.identifyClient()
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("native", forHTTPHeaderField: "X-Podcst-Client")
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -654,6 +654,9 @@ public final class APIClient: PodcastDetailService {
         guard let http = response as? HTTPURLResponse else { throw APIError(statusCode: 0, message: "Invalid API response") }
         if usesSession { persistCookie(from: http) }
         let failure = (!(200..<300).contains(http.statusCode) || http.statusCode == 202) ? (try? JSONDecoder().decode(RawError.self, from: data)) : nil
+        let route = "\(method) \(path)"
+        if failure?.code == "update_required" { refusedRequest = route }
+        else if (200..<300).contains(http.statusCode), refusedRequest == route { refusedRequest = nil }
         if !(200..<300).contains(http.statusCode) || http.statusCode == 202 && failure?.code == "content_pending" {
             throw APIError(statusCode: http.statusCode, message: failure?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode), code: failure?.code, retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init), freshness: failure?.freshness)
         }
@@ -1065,6 +1068,14 @@ public struct KeychainStore: SessionCredentialStore, Sendable {
     private var baseQuery: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account] }
 }
 
+private extension URLRequest {
+    mutating func identifyClient() {
+        httpShouldHandleCookies = false
+        setValue("native", forHTTPHeaderField: "X-Podcst-Client")
+        setValue(ClientRules.userAgent, forHTTPHeaderField: "User-Agent")
+    }
+}
+
 private struct EmptyBody: Encodable {}
 private struct RawEpisodeLists: Decodable { var `protocol`: Int; var accountId: String; var generation: String; var lists: [AccountEpisodeList] }
 private struct RawListEpisodePage: Decodable {
@@ -1155,7 +1166,7 @@ private struct RawPreferences: Codable {
 private struct RawPasskey: Decodable { var id: String; var provider: String?; var createdAt: String; var lastUsedAt: String? }
 private struct RawAccount: Decodable { var createdAt: String?; var passkeys: [RawPasskey]; var preferences: RawPreferences? }
 struct EpisodeChapters: Equatable, Sendable {
-    enum Source: String, Decodable, Sendable { case embedded, shownotes, none }
+    enum Source: String, WireValue, Sendable { case embedded, shownotes, none; static let unrecognized = Source.none }
     let chapters: [Chapter]
     let source: Source
 }
@@ -1318,7 +1329,7 @@ private struct RawListSnapshot: Decodable {
     var scope: StateScope { StateScope(protocol: `protocol`, accountId: accountId, generation: generation) }
 }
 private struct RawListAcknowledgement: Decodable {
-    struct Result: Decodable { @CatalogueID var episodeId: Int; var status: ListChangeResult.Status }
+    struct Result: Decodable { @CatalogueID var episodeId: Int; var status: StateResult }
     var `protocol`: Int; var accountId: String; var generation: String
     var clientId: String; var sequence: String; var listId: String; var revision: String; var results: [Result]
     var acknowledgement: ListAcknowledgement {

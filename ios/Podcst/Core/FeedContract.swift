@@ -1,8 +1,8 @@
 import Foundation
 
 public struct FeedFreshness: Codable, Hashable, Sendable {
-    public enum Content: String, Codable, Sendable { case cached, missing }
-    public enum State: String, Codable, Sendable { case fresh, stale, pending, backoff, unavailable }
+    public enum Content: String, WireValue, Sendable { case cached, missing; public static let unrecognized = Content.missing }
+    public enum State: String, WireValue, Sendable { case fresh, stale, pending, backoff, unavailable; public static let unrecognized = State.unavailable }
     public let content: Content
     public let state: State
     public let checkedAtMs: Int64?
@@ -24,18 +24,15 @@ public struct FeedFreshness: Codable, Hashable, Sendable {
         }
     }
 
-    enum CodingKeys: String, CodingKey, CaseIterable { case content, state, checkedAtMs, retryAtMs }
+    enum CodingKeys: String, CodingKey { case content, state, checkedAtMs, retryAtMs }
 
     public init(from decoder: Decoder) throws {
-        try feedKeys(decoder, CodingKeys.allCases.map(\.rawValue))
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         content = try fields.decode(Content.self, forKey: .content)
         state = try fields.decode(State.self, forKey: .state)
-        checkedAtMs = try fields.decode(Int64?.self, forKey: .checkedAtMs)
-        retryAtMs = try fields.decode(Int64?.self, forKey: .retryAtMs)
-        guard [checkedAtMs, retryAtMs].compactMap({ $0 }).allSatisfy({ (0...9_007_199_254_740_991).contains($0) }),
-              state != .fresh || (content == .cached && checkedAtMs != nil),
-              (state == .pending || state == .backoff) == (retryAtMs != nil) else { throw FeedContractError.invalidResponse }
+        checkedAtMs = try fields.decodeIfPresent(Int64.self, forKey: .checkedAtMs)
+        retryAtMs = try fields.decodeIfPresent(Int64.self, forKey: .retryAtMs)
+        guard [checkedAtMs, retryAtMs].compactMap({ $0 }).allSatisfy({ (0...9_007_199_254_740_991).contains($0) }) else { throw FeedContractError.invalidResponse }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -50,36 +47,17 @@ public struct FeedFreshness: Codable, Hashable, Sendable {
 public struct FeedRefreshResponse: Decodable, Sendable {
     let podcastId: StateID
     public let freshness: FeedFreshness
-    enum CodingKeys: String, CodingKey, CaseIterable { case podcastId, freshness }
-
-    public init(from decoder: Decoder) throws {
-        try feedKeys(decoder, CodingKeys.allCases.map(\.rawValue))
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        podcastId = try fields.decode(StateID.self, forKey: .podcastId)
-        freshness = try fields.decode(FeedFreshness.self, forKey: .freshness)
-    }
 }
 
 struct FeedResolutionItem: Decodable, Sendable {
-    enum Status: String, Decodable, Sendable { case resolved, retry, unavailable }
+    enum Status: String, WireValue, Sendable { case resolved, retry, unavailable; static let unrecognized = Status.unavailable }
     let index: Int
-    let podcastId: StateID?
+    private let podcastId: StateID?
     let status: Status
-    let retryAfterSeconds: Int?
-    enum CodingKeys: String, CodingKey, CaseIterable { case index, podcastId, status, retryAfterSeconds }
+    private let retryAfterSeconds: Int?
 
-    init(from decoder: Decoder) throws {
-        try feedKeys(decoder, CodingKeys.allCases.map(\.rawValue))
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        index = try fields.decode(Int.self, forKey: .index)
-        podcastId = try fields.decode(StateID?.self, forKey: .podcastId)
-        status = try fields.decode(Status.self, forKey: .status)
-        retryAfterSeconds = try fields.decode(Int?.self, forKey: .retryAfterSeconds)
-        guard (0..<FeedLimits.current.imports.items).contains(index),
-              (status == .resolved) == (podcastId != nil),
-              (status == .retry) == (retryAfterSeconds != nil),
-              retryAfterSeconds.map({ (1...86400).contains($0) }) ?? true else { throw FeedContractError.invalidResponse }
-    }
+    var followed: StateID? { status == .resolved ? podcastId : nil }
+    var retrySeconds: Int? { status == .retry ? retryAfterSeconds ?? FeedLimits.current.imports.retrySeconds : nil }
 }
 
 struct FeedLimits: Decodable {
@@ -146,15 +124,3 @@ func awaitFeedContent<T>(read: () async throws -> T, active: () -> Bool, pending
 }
 
 enum FeedContractError: Error { case invalidResponse }
-
-private struct FeedKey: CodingKey {
-    let stringValue: String
-    var intValue: Int? { nil }
-    init?(stringValue: String) { self.stringValue = stringValue }
-    init?(intValue: Int) { return nil }
-}
-
-private func feedKeys(_ decoder: Decoder, _ expected: [String]) throws {
-    let keys = try decoder.container(keyedBy: FeedKey.self).allKeys.map(\.stringValue)
-    guard Set(keys) == Set(expected) else { throw FeedContractError.invalidResponse }
-}

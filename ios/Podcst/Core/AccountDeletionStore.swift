@@ -18,7 +18,7 @@ struct DeletionPreparation: Codable {
 }
 
 struct DeletionOutcome: Decodable {
-    enum Status: String, Codable { case pending, completed, unknown }
+    enum Status: String, WireValue { case pending, completed, unknown; static let unrecognized = Status.unknown }
     let status: Status
     let operationId: String?
 }
