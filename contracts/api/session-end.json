@@ -1,0 +1,145 @@
+{
+  "description": "Responses to a request that presented the stored session while the device remembers account 3f9a6c2e8b1d4f7a0c5e9b2d6a8f1c3e7b4d0a92. `request` is `session` for GET /api/auth/session and `required` for a required-class route. A null `status` is a transport failure. `outcome` is the state afterwards: `signed_in`, `sign_in_required` or `unchanged`.",
+  "cases": [
+    {
+      "name": "the session check finds no session",
+      "request": "session",
+      "status": 200,
+      "body": { "user": null },
+      "outcome": "sign_in_required"
+    },
+    {
+      "name": "the session check finds the remembered account",
+      "request": "session",
+      "status": 200,
+      "body": {
+        "user": {
+          "id": "3f9a6c2e8b1d4f7a0c5e9b2d6a8f1c3e7b4d0a92",
+          "email": "listener@example.com",
+          "name": null,
+          "image": null,
+          "hasPasskey": false
+        }
+      },
+      "outcome": "signed_in"
+    },
+    {
+      "name": "the session check answers without a user member",
+      "request": "session",
+      "status": 200,
+      "body": {},
+      "outcome": "unchanged"
+    },
+    {
+      "name": "the session check answers with something that is not JSON",
+      "request": "session",
+      "status": 200,
+      "body": "<html>Sign in to this network</html>",
+      "outcome": "unchanged"
+    },
+    {
+      "name": "the session check is refused as unauthenticated",
+      "request": "session",
+      "status": 401,
+      "body": { "message": "Unauthorized" },
+      "outcome": "sign_in_required"
+    },
+    {
+      "name": "the session check is refused for its request context",
+      "request": "session",
+      "status": 403,
+      "body": { "message": "Request origin refused" },
+      "outcome": "unchanged"
+    },
+    {
+      "name": "the build is retired",
+      "request": "session",
+      "status": 426,
+      "body": {
+        "code": "update_required",
+        "message": "Update Podcst to keep using this app"
+      },
+      "outcome": "unchanged"
+    },
+    {
+      "name": "the session check is rate limited",
+      "request": "session",
+      "status": 429,
+      "body": { "message": "Too many requests" },
+      "outcome": "unchanged"
+    },
+    {
+      "name": "the session check fails on the server",
+      "request": "session",
+      "status": 503,
+      "body": { "message": "Authentication unavailable" },
+      "outcome": "unchanged"
+    },
+    {
+      "name": "the session check cannot reach the server",
+      "request": "session",
+      "status": null,
+      "body": null,
+      "outcome": "unchanged"
+    },
+    {
+      "name": "a state route answers unauthenticated",
+      "request": "required",
+      "status": 401,
+      "body": { "code": "unauthenticated", "message": "Unauthorized" },
+      "outcome": "sign_in_required"
+    },
+    {
+      "name": "an account route answers 401 without a code",
+      "request": "required",
+      "status": 401,
+      "body": { "message": "Unauthorized" },
+      "outcome": "sign_in_required"
+    },
+    {
+      "name": "a state route answers unauthenticated under another status",
+      "request": "required",
+      "status": 400,
+      "body": { "code": "unauthenticated", "message": "Unauthorized" },
+      "outcome": "sign_in_required"
+    },
+    {
+      "name": "a state route refuses the request context",
+      "request": "required",
+      "status": 403,
+      "body": { "code": "request_forbidden", "message": "Request origin refused" },
+      "outcome": "unchanged"
+    },
+    {
+      "name": "a state route retires the build",
+      "request": "required",
+      "status": 426,
+      "body": {
+        "code": "update_required",
+        "message": "Update Podcst to keep using this app"
+      },
+      "outcome": "unchanged"
+    },
+    {
+      "name": "a state route is rate limited",
+      "request": "required",
+      "status": 429,
+      "body": { "code": "rate_limited", "message": "Too many requests" },
+      "outcome": "unchanged"
+    },
+    {
+      "name": "a state route is unavailable",
+      "request": "required",
+      "status": 503,
+      "body": { "code": "unavailable", "message": "State unavailable" },
+      "outcome": "unchanged"
+    },
+    {
+      "name": "a state route cannot be reached",
+      "request": "required",
+      "status": null,
+      "body": null,
+      "outcome": "unchanged"
+    }
+  ]
+}

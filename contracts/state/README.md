@@ -129,6 +129,12 @@ deletion terminally erases that account's pending work. Unknown deletion outcome
 suspend it; a 401 is not deletion confirmation. Persistence errors must remain
 visible and cannot be reported as a successful save.
 
+A session that ends without the user asking is not a logout. The account stays
+active on the device, its projection stays visible and its pending work keeps
+growing in place, paused until that account signs in again. The
+[API contract](../api/README.md#conventions) defines the three ways a session ends
+and the sign-in required state.
+
 ## Errors and recovery fencing
 
 All responses, including errors, are private/no-store and vary on Cookie. Mutation
@@ -138,7 +144,7 @@ stable `code` and bounded human-readable `message` fields:
 | Code | HTTP | Client action | Disposition |
 | --- | --- | --- | --- |
 | `invalid_request` | 400 | Preserve work; surface invalid input | Retry |
-| `unauthenticated` | 401 | Pause until the original account authenticates | Pause |
+| `unauthenticated` | 401 | Enter sign-in required; pause until the original account authenticates | Pause |
 | `request_forbidden` | 403 | Preserve work; fix request context | Retry |
 | `not_found` | 404 | Preserve work; resource unavailable | Retry |
 | `account_mismatch` | 409 | Suspend the old account's work | Fence |
@@ -161,6 +167,8 @@ Native clients choose a disposition from `code`. The one status they also read i
   fence itself when a snapshot for the verified account carries a generation
   other than the one its pending work was frozen under.
 - **Pause.** Work waits, unrecorded, until the original account authenticates.
+  A native client is then in sign-in required, which it derives from holding no
+  credential for the account it remembers; nothing is written to the stream.
 - **Retry.** The client keeps the frozen batch and sends the identical request
   again after the larger of `Retry-After` and the `sync.retry` backoff in
   [`rules.json`](../playback/rules.json). Nothing about the failure is persisted,
