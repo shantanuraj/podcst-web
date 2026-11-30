@@ -1,0 +1,77 @@
+{
+  "account.json": {
+    "endpoint": "GET /api/account",
+    "status": 200,
+    "decodesAs": "Account"
+  },
+  "deletion-status.json": {
+    "endpoint": "POST /api/account/deletion/status",
+    "status": 202,
+    "decodesAs": "DeletionOutcome"
+  },
+  "feed-episodes.json": {
+    "endpoint": "GET /api/feed/episodes",
+    "status": 200,
+    "decodesAs": "EpisodePage"
+  },
+  "feed-refresh.json": {
+    "endpoint": "POST /api/feed/refresh",
+    "status": 200,
+    "decodesAs": "FeedRefreshResponse"
+  },
+  "follow-changes.json": {
+    "endpoint": "POST /api/subscriptions",
+    "status": 200,
+    "decodesAs": "FollowAcknowledgement"
+  },
+  "follow-resolution.json": {
+    "endpoint": "POST /api/subscriptions/resolve",
+    "status": 200,
+    "decodesAs": "FollowResolution"
+  },
+  "follow-state.json": {
+    "endpoint": "GET /api/subscriptions",
+    "status": 200,
+    "decodesAs": "FollowSnapshot"
+  },
+  "list-changes.json": {
+    "endpoint": "POST /api/lists/:id/changes",
+    "status": 200,
+    "decodesAs": "ListAcknowledgement"
+  },
+  "list-items.episodes.json": {
+    "endpoint": "GET /api/lists/:id/items",
+    "status": 200,
+    "decodesAs": "ListEpisodePage"
+  },
+  "list-items.membership.json": {
+    "endpoint": "GET /api/lists/:id/items",
+    "status": 200,
+    "decodesAs": "ListSnapshot"
+  },
+  "lists.json": {
+    "endpoint": "GET /api/lists",
+    "status": 200,
+    "decodesAs": "EpisodeLists"
+  },
+  "progress-changes.json": {
+    "endpoint": "PUT /api/progress",
+    "status": 200,
+    "decodesAs": "ProgressAcknowledgement"
+  },
+  "progress-changes.refused.json": {
+    "endpoint": "PUT /api/progress",
+    "status": 422,
+    "decodesAs": "ErrorMessage"
+  },
+  "progress-state.json": {
+    "endpoint": "GET /api/progress",
+    "status": 200,
+    "decodesAs": "ProgressSnapshot"
+  },
+  "subscriptions.json": {
+    "endpoint": "GET /api/subscriptions",
+    "status": 200,
+    "decodesAs": "Podcast[]"
+  }
+}

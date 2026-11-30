@@ -37,6 +37,14 @@ Podcast, episode-page and hydrated subscription responses carry `freshness`:
 - Poll/lease/demand data determine state. Never expose lease tokens, raw errors or
   private locators in status responses. Cache access remains ownership-checked.
 
+The schema states what the server sends. A client reads freshness more loosely,
+so that a later server cannot break every episode page: unknown keys are ignored,
+an unknown `content` reads as `missing` and an unknown `state` as `unavailable`
+([`unknown-values.json`](../api/unknown-values.json)), an omitted timestamp reads
+as null, and the relations between fields above are not enforced. A timestamp
+outside the exact range is still rejected. An unknown `content` therefore never
+replaces cached episodes, and an unknown `state` starts no refresh or polling.
+
 Reads return available content without awaiting a publisher. They may admit bounded
 repair for missing content. Cached authorized reads survive admission outages; a
 failed enqueue must not be labelled pending. Content still absent after a successful
@@ -66,6 +74,14 @@ The scoped resolution envelope and input order stay unchanged. Each input gets o
 | `resolved` | Exact decimal string | null | Enqueue an ordinary follow intent |
 | `retry` | null | 1–86400 | Temporary failure/deadline/admission; no queued server import |
 | `unavailable` | null | null | Invalid, unsafe, hidden or conflicting source |
+
+Clients act on `status`, not on which fields happen to be present: only `resolved`
+with an ID becomes a follow intent, only `retry` reads a delay (falling back to
+`imports.retrySeconds`), and every other status, known or not, leaves the input
+pending.
+
+In `fixtures.json`, `valid` is the schema's verdict. Clients must read every
+vector that is `valid` or marked `reads`, and reject the rest.
 
 Retain unresolved input locally for retry; never guess IDs or treat a timeout as
 proof that nothing committed. Imports remain synchronous and bounded, not another

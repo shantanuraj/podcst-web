@@ -1,0 +1,37 @@
+{
+  "placeholder": "x-future",
+  "fields": {
+    "freshness.content": {
+      "known": ["cached", "missing"],
+      "unknown": "missing"
+    },
+    "freshness.state": {
+      "known": ["fresh", "stale", "pending", "backoff", "unavailable"],
+      "unknown": "unavailable"
+    },
+    "resolutionItem.status": {
+      "known": ["resolved", "retry", "unavailable"],
+      "unknown": "unavailable"
+    },
+    "acknowledgement.status": {
+      "known": ["applied", "unchanged", "not_found"],
+      "unknown": "unchanged"
+    },
+    "follow.availability": {
+      "known": ["available", "unavailable"],
+      "unknown": "unavailable"
+    },
+    "listItem.availability": {
+      "known": ["available", "content_missing", "unavailable"],
+      "unknown": "unavailable"
+    },
+    "deletion.status": {
+      "known": ["pending", "completed", "unknown"],
+      "unknown": "unknown"
+    },
+    "chapters.source": {
+      "known": ["embedded", "shownotes", "none"],
+      "unknown": "none"
+    }
+  }
+}

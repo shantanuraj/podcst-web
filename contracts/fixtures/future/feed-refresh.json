@@ -1,0 +1,15 @@
+{
+  "podcastId": "1",
+  "freshness": {
+    "content": "x-future",
+    "state": "x-future",
+    "checkedAtMs": 1791499200000,
+    "retryAtMs": 1791499205000,
+    "x-future": {
+      "added": true
+    }
+  },
+  "x-future": {
+    "added": true
+  }
+}

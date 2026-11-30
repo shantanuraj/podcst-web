@@ -89,6 +89,11 @@
     "status": 200,
     "decodesAs": "Session"
   },
+  "auth-session.update-required.json": {
+    "endpoint": "GET /api/auth/session",
+    "status": 426,
+    "decodesAs": "ErrorMessage"
+  },
   "auth-session.user.json": {
     "endpoint": "GET /api/auth/session",
     "status": 200,

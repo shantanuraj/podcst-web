@@ -1,0 +1,69 @@
+{
+  "protocol": 1,
+  "accountId": "3f9a6c2e8b1d4f7a0c5e9b2d6a8f1c3e7b4d0a92",
+  "generation": "17adbd84-d0e4-4e2d-ad9f-b084efee3211",
+  "listId": "0c339753-cb50-477c-843e-e641b414a060",
+  "revision": "9007199254740993",
+  "items": [
+    {
+      "episodeId": "910001",
+      "addedAt": 1770000000000,
+      "availability": "available",
+      "freshness": {
+        "content": "x-future",
+        "state": "x-future",
+        "checkedAtMs": 1791499200000,
+        "retryAtMs": 1791499205000,
+        "x-future": {
+          "added": true
+        }
+      },
+      "episode": {
+        "id": "910001",
+        "podcastId": "900001",
+        "isPrivate": false,
+        "guid": "synthetic-episode",
+        "feed": "https://example.invalid/feed.xml",
+        "podcastTitle": "Synthetic podcast",
+        "title": "Saved episode",
+        "summary": null,
+        "showNotes": "",
+        "published": 1767225600000,
+        "duration": 120,
+        "episodeArt": null,
+        "cover": "https://example.invalid/cover.jpg",
+        "explicit": false,
+        "author": "Synthetic author",
+        "link": null,
+        "file": {
+          "url": "https://example.invalid/audio.mp3",
+          "length": 0,
+          "type": "audio/mpeg",
+          "x-future": {
+            "added": true
+          }
+        },
+        "x-future": {
+          "added": true
+        }
+      },
+      "x-future": {
+        "added": true
+      }
+    },
+    {
+      "episodeId": "910002",
+      "addedAt": 1769000000000,
+      "availability": "x-future",
+      "freshness": null,
+      "episode": null,
+      "x-future": {
+        "added": true
+      }
+    }
+  ],
+  "nextCursor": null,
+  "x-future": {
+    "added": true
+  }
+}

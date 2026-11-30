@@ -1,0 +1,7 @@
+{
+  "code": "x-future",
+  "message": "State change refused",
+  "x-future": {
+    "added": true
+  }
+}

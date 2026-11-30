@@ -4,7 +4,7 @@ These files hold the playback rules and behavioural vectors replayed by both nat
 
 | File | Contents | iOS source |
 | --- | --- | --- |
-| `rules.json` | Numeric and product rules | `PlaybackController.swift`, `LibraryStore.swift`, `MediaStore.swift`, `DownloadedMediaFile.swift`, `ArtworkStore.swift`, `SettingsView.swift`, `DiscoverView.swift` |
+| `rules.json` | Numeric and product rules | `PlaybackController.swift`, `LibraryStore.swift`, `MediaStore.swift`, `DownloadedMediaFile.swift`, `ArtworkStore.swift`, `SettingsView.swift`, `DiscoverView.swift`, `ClientRules.swift` |
 | `queue.json` | Queue and session transitions | `PlaybackController.swift` |
 | `preferences.json` | Speed and effect inheritance | `AudioPreferences.swift`, `PlaybackController.setRate` |
 | `shownotes.json` | Chapter and timestamp parsing | `Core/ShowNotes.swift` |
@@ -22,14 +22,33 @@ nothing. The pause time survives relaunch with the saved queue. Seeking,
 changing episode, restoring another position or resuming clears it, so each
 pause rewinds at most once. Clips never rewind.
 
-### `media` downloads and user agent
+### `media` downloads
 
 A completed download is rejected, and nothing is kept, when its size is below
 `minimumDownloadBytes`, or below `minimumTextDownloadBytes` with a `text/*`
 content type: error and captive-portal pages are not audio.
 
-Every request for publisher audio carries `userAgent`, with `{version}` the
-app's marketing version and `{platform}` either `iOS` or `Android`.
+### `client` identity
+
+Every request a native client makes, for publisher audio and to the Podcst API,
+carries `userAgent`: `{version}` is the app's marketing version, `{platform}` is
+`iOS` or `Android`, and `{build}` is the store build number, a positive integer.
+Each platform builds the header in one place. The server reads it back with the
+same template to [retire a build](../api/README.md#conventions).
+
+### `sync` cadence
+
+These bound what a foregrounded client asks of the server when nothing is happening.
+
+| Value | Meaning |
+| --- | --- |
+| `foregroundTickSeconds` | How often a foregrounded client looks for work. A tick with nothing due sends no request. Pending local changes are sent on the next tick. |
+| `idleRefreshSeconds` | With nothing pending, the account's Starred list is re-read at most this often. |
+| `libraryRefreshSeconds` | Followed-podcast previews older than this are re-read: the hydrated subscriptions for an account, one episode page per followed podcast for a guest. They are also re-read on entering the foreground, on a manual refresh and when the membership revision changes. Android applies the timer while foregrounded; iOS re-reads on those events only. |
+| `retry` | A failed sync request waits `initialSeconds`, doubling per consecutive failure to `maximumSeconds`, or `Retry-After` when that is longer, up to `adviceLimitSeconds`. `Retry-After` is honoured on reads and writes alike. |
+
+Progress and follow state are read when there is work to send, on entering the
+foreground and when connectivity returns, never on a timer.
 
 ## `queue.json`
 

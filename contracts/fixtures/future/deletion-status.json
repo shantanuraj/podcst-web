@@ -1,0 +1,7 @@
+{
+  "status": "x-future",
+  "message": "Account operation pending; try again shortly.",
+  "x-future": {
+    "added": true
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "freshness": {
+    "content": "x-future",
+    "state": "x-future",
+    "checkedAtMs": 1791499200000,
+    "retryAtMs": 1791499205000,
+    "x-future": {
+      "added": true
+    }
+  },
+  "episodes": [
+    {
+      "id": "910001",
+      "podcastId": "900001",
+      "isPrivate": false,
+      "guid": "synthetic-episode",
+      "feed": "https://example.invalid/feed.xml",
+      "podcastTitle": "Synthetic podcast",
+      "title": "Saved episode",
+      "summary": null,
+      "showNotes": "",
+      "published": 1767225600000,
+      "duration": 120,
+      "episodeArt": null,
+      "cover": "https://example.invalid/cover.jpg",
+      "explicit": false,
+      "author": "Synthetic author",
+      "link": null,
+      "file": {
+        "url": "https://example.invalid/audio.mp3",
+        "length": 0,
+        "type": "audio/mpeg",
+        "x-future": {
+          "added": true
+        }
+      },
+      "x-future": {
+        "added": true
+      }
+    }
+  ],
+  "total": 1,
+  "hasMore": false,
+  "x-future": {
+    "added": true
+  }
+}

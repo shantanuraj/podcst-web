@@ -34,13 +34,24 @@
     "perPodcast": 2,
     "maximum": null
   },
-  "guestRefreshMinimumIntervalSeconds": null,
+  "client": {
+    "userAgent": "Podcst/{version} (+https://www.podcst.app; {platform}; build {build})"
+  },
+  "sync": {
+    "foregroundTickSeconds": 5,
+    "idleRefreshSeconds": 60,
+    "libraryRefreshSeconds": 900,
+    "retry": {
+      "initialSeconds": 2,
+      "maximumSeconds": 60,
+      "adviceLimitSeconds": 86400
+    }
+  },
   "media": {
     "transientCacheQuotaBytes": 536870912,
     "maximumMediaBytes": 4294967296,
     "minimumDownloadBytes": 10240,
-    "minimumTextDownloadBytes": 153600,
-    "userAgent": "Podcst/{version} (+https://www.podcst.app; {platform})"
+    "minimumTextDownloadBytes": 153600
   },
   "artwork": {
     "variantHost": "assets.podcst.app",

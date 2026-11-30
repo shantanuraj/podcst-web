@@ -135,20 +135,44 @@ All responses, including errors, are private/no-store and vary on Cookie. Mutati
 request defenses are the same as other authenticated APIs. Error bodies contain
 stable `code` and bounded human-readable `message` fields:
 
-| Code | HTTP | Client action |
-| --- | --- | --- |
-| `invalid_request` | 400 | Preserve work; surface invalid input |
-| `unauthenticated` | 401 | Pause until the original account authenticates |
-| `request_forbidden` | 403 | Preserve work; fix request context |
-| `not_found` | 404 | Preserve work; resource unavailable |
-| `account_mismatch` | 409 | Suspend the old account's work |
-| `sequence_conflict` | 409 | Block the stream; never reset or renumber |
-| `recovery_required` | 409 | Preserve work; explicit reconciliation required |
-| `update_required` | 426 | Require an update without discarding local work |
-| `request_too_large` | 413 | Preserve the frozen batch; fix before sending |
-| `request_timeout` | 408 | Retry identical work |
-| `rate_limited` | 429 | Retry identical work after `Retry-After` seconds |
-| `unavailable` | 503 | Retry identical work with backoff |
+| Code | HTTP | Client action | Disposition |
+| --- | --- | --- | --- |
+| `invalid_request` | 400 | Preserve work; surface invalid input | Retry |
+| `unauthenticated` | 401 | Pause until the original account authenticates | Pause |
+| `request_forbidden` | 403 | Preserve work; fix request context | Retry |
+| `not_found` | 404 | Preserve work; resource unavailable | Retry |
+| `account_mismatch` | 409 | Suspend the old account's work | Fence |
+| `sequence_conflict` | 409 | Block the stream; never reset or renumber | Fence |
+| `recovery_required` | 409 | Preserve work; explicit reconciliation required | Fence |
+| `update_required` | 426 | Require an update without discarding local work | Retry, and show the update state |
+| `request_too_large` | 413 | Preserve the frozen batch; fix before sending | Retry |
+| `request_timeout` | 408 | Retry identical work | Retry |
+| `rate_limited` | 429 | Retry identical work after `Retry-After` seconds | Retry |
+| `unavailable` | 503 | Retry identical work with backoff | Retry |
+
+Native clients choose a disposition from `code`. The one status they also read is
+401: account and catalogue routes send it without a `code`, and it pauses like
+`unauthenticated`. No other status selects a disposition.
+
+- **Fence.** The server has told this stream to stop. The client records the `code`
+  with the stream, sends nothing more on it, and keeps the frozen batch, its
+  sequence and its generation exactly as they are. Only the reconciliation
+  described below clears a fence. The client raises the same `recovery_required`
+  fence itself when a snapshot for the verified account carries a generation
+  other than the one its pending work was frozen under.
+- **Pause.** Work waits, unrecorded, until the original account authenticates.
+- **Retry.** The client keeps the frozen batch and sends the identical request
+  again after the larger of `Retry-After` and the `sync.retry` backoff in
+  [`rules.json`](../playback/rules.json). Nothing about the failure is persisted,
+  so a later answer from the server is the only thing that changes the outcome.
+  A released client cannot repair a frozen batch, which is why the codes that
+  ask for a fix are retried: the batch can only succeed once the server accepts it.
+
+Everything a client cannot place in this table is a Retry: an unknown `code`, an
+error body without one, a transport failure, and a success body it cannot decode
+or that fails its checks — an acknowledgement that does not match the frozen
+batch, a snapshot for another scope shape, a revision behind one already
+installed. Not understanding the server is never a reason to fence.
 
 `generation` is a recovery fence, not a retry counter. A restored server can be
 behind a client even when its next expected sequence appears valid. Before
