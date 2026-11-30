@@ -148,6 +148,55 @@ describe.skipIf(!configured)(
       ).toBeGreaterThan(0);
     });
 
+    test('renews a checked session with its cookie and keeps it valid when the runtime cannot write', async () => {
+      const due = randomBytes(20).toString('hex');
+      const refused = randomBytes(20).toString('hex');
+      await sql`INSERT INTO sessions (id, user_id, expires_at) VALUES
+        (${due}, 'transport-other', now() + interval '20 days'),
+        (${refused}, 'transport-other', now() + interval '20 days')`;
+      const check = async (token: string) => {
+        const response = await fetch(`${base}/api/auth/session`, {
+          headers: { 'X-Podcst-Client': 'native', Cookie: `session=${token}` },
+          signal: AbortSignal.timeout(15_000),
+          redirect: 'error',
+        });
+        expect(response.status).toBe(200);
+        expect((await response.json()).user.id).toBe('transport-other');
+        return response.headers.getSetCookie();
+      };
+      const stored = async (token: string) => {
+        const [session] =
+          await sql`SELECT date_trunc('second', expires_at) AS expiry, expires_at > now() + interval '179 days' AS renewed FROM sessions WHERE id = ${token}`;
+        return session as { expiry: Date; renewed: boolean };
+      };
+      const sent = await check(due);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].startsWith(`session=${due}; `)).toBe(true);
+      expect(sent[0]).toMatch(/; Path=\/(;|$)/);
+      expect(sent[0]).toMatch(/; HttpOnly(;|$)/);
+      expect(sent[0]).toMatch(/; SameSite=lax(;|$)/i);
+      const renewed = await stored(due);
+      expect(renewed.renewed).toBe(true);
+      expect(new Date(/; Expires=([^;]+)/.exec(sent[0])?.[1] ?? '')).toEqual(
+        renewed.expiry,
+      );
+      expect(await check(due)).toEqual([]);
+      expect(await stored(due)).toEqual(renewed);
+      await sql.unsafe(
+        'REVOKE UPDATE ON sessions FROM web_runtime; GRANT UPDATE (id) ON sessions TO web_runtime',
+      );
+      try {
+        expect(await check(refused)).toEqual([]);
+        expect((await stored(refused)).renewed).toBe(false);
+      } finally {
+        await sql.unsafe(
+          'REVOKE UPDATE (id) ON sessions FROM web_runtime; GRANT UPDATE ON sessions TO web_runtime',
+        );
+      }
+      expect(await check(refused)).toHaveLength(1);
+      expect((await stored(refused)).renewed).toBe(true);
+    });
+
     test('removes only the authenticated account passkey without a journal', async () => {
       const path = '/api/account/passkeys/transport-own-key';
       await request(path, 'DELETE', undefined, 'missing-session', 401);

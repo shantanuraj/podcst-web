@@ -1,9 +1,9 @@
 import { authResponse } from '@/server/auth/http';
-import { getSession } from '@/server/auth/session';
+import { checkSession } from '@/server/auth/session';
 
 export const GET = () =>
   authResponse(async () => {
-    const session = await getSession();
+    const session = await checkSession();
     return {
       user: session
         ? {

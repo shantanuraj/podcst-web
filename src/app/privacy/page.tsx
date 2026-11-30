@@ -60,7 +60,7 @@ export default function PrivacyPage() {
       <article className={styles.deletion}>
         <header className={styles.deletion}>
           <h1 className={styles.title}>Privacy Policy</h1>
-          <p className={styles.meta}>Effective date: 27 October 2026</p>
+          <p className={styles.meta}>Effective date: 1 December 2026</p>
           <p>
             Podcst is a podcast player for the web, iOS and Android. This policy
             explains how we handle information when you use Podcst and
@@ -284,9 +284,9 @@ export default function PrivacyPage() {
           <p>
             Account and synchronized data are kept for as long as your account
             exists. We do not delete inactive accounts automatically. Sign-in
-            sessions expire after 30 days, and sign-in and deletion codes expire
-            within minutes. Neither signing out nor uninstalling deletes your
-            account.
+            sessions expire after 180 days without use, and sign-in and deletion
+            codes expire within minutes. Neither signing out nor uninstalling
+            deletes your account.
           </p>
           <p>
             Hosting providers keep request and error logs for short periods

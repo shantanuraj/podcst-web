@@ -10,6 +10,7 @@ describe.skipIf(!process.env.PG_BIN)('account with isolated PostgreSQL', () => {
   let route: typeof import('../app/api/account/route');
   let sessionRoute: typeof import('../app/api/auth/session/route');
   let cookie: string | undefined;
+  let renewed: Date[] = [];
   let statements: string[] = [];
 
   beforeAll(async () => {
@@ -24,6 +25,8 @@ describe.skipIf(!process.env.PG_BIN)('account with isolated PostgreSQL', () => {
       cookies: async () => ({
         get: (name: string) =>
           name === 'session' && cookie ? { value: cookie } : undefined,
+        set: (_name: string, _value: string, { expires }: { expires: Date }) =>
+          renewed.push(expires),
       }),
     }));
     account = await import('./account');
@@ -138,7 +141,18 @@ describe.skipIf(!process.env.PG_BIN)('account with isolated PostgreSQL', () => {
       VALUES (${cookie}, 'other', now() + interval '1 hour')
     `;
     statements = [];
+    renewed = [];
+    expect((await (await sessionRoute.GET()).json()).user.id).toBe('other');
+    expect(statements).toHaveLength(2);
+    expect(renewed).toEqual(
+      (await sql`SELECT expires_at FROM sessions WHERE id = ${cookie}`).map(
+        (session) => session.expires_at,
+      ),
+    );
+    statements = [];
+    renewed = [];
     const response = await sessionRoute.GET();
+    expect(renewed).toEqual([]);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(response.headers.get('vary')).toBe('Cookie');
     expect(await response.json()).toEqual({
