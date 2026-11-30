@@ -1,11 +1,14 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { defaultLanguage } from './messages';
 import { permitsMutation } from './server/auth/request';
+import { isRetiredNativeBuild, updateRequired } from './server/native-client';
 import { isValidLanguage, LANGUAGE_COOKIE } from './shared/i18n/shared';
 import { isRegion, REGION_COOKIE, requestRegion } from './shared/region';
 
 export default function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+  if (pathname.startsWith('/api/') && isRetiredNativeBuild(request, pathname))
+    return updateRequired();
   if (pathname.startsWith('/api/') && !permitsMutation(request))
     return NextResponse.json(
       { message: 'Request origin refused' },

@@ -1,8 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { NextRequest } from 'next/server';
+import rules from '../contracts/playback/rules.json';
 import nextConfig from '../next.config';
 import { i18n } from './i18.conf';
 import proxy, { config } from './proxy';
+import { stateErrorStatus, stateValidator } from './shared/state-contract';
 
 describe('chart redirects', () => {
   test.each([
@@ -220,5 +222,154 @@ describe('shared Discover rewrites', () => {
     expect(response.status).toBe(403);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  });
+});
+
+describe('retired native builds', () => {
+  const settings = [
+    'NATIVE_MINIMUM_BUILD_IOS',
+    'NATIVE_MINIMUM_BUILD_ANDROID',
+  ] as const;
+  const agent = (platform: string, build: string | number, version = '1.0') =>
+    rules.client.userAgent
+      .replace('{version}', version)
+      .replace('{platform}', platform)
+      .replace('{build}', String(build));
+  const ask = (
+    headers: Record<string, string>,
+    path = '/api/top',
+    method = 'GET',
+  ) =>
+    proxy(
+      new NextRequest(`https://www.podcst.app${path}`, { method, headers }),
+    );
+  const native = (userAgent?: string) => ({
+    'x-podcst-client': 'native',
+    ...(userAgent === undefined ? {} : { 'user-agent': userAgent }),
+  });
+  const passes = (response: Response) =>
+    response.headers.get('x-middleware-next') === '1';
+
+  afterEach(() => {
+    for (const name of settings) delete process.env[name];
+  });
+
+  test('nothing is refused until a minimum is configured', () => {
+    for (const headers of [
+      native(agent('iOS', 1)),
+      native(agent('Android', 1)),
+      native('okhttp/5.0'),
+      native(),
+    ])
+      expect(passes(ask(headers))).toBe(true);
+  });
+
+  test('a build below its platform minimum must update', async () => {
+    process.env.NATIVE_MINIMUM_BUILD_IOS = '38';
+    const response = ask(native(agent('iOS', 37)));
+    expect(response.status).toBe(stateErrorStatus.update_required);
+    expect(await response.json()).toEqual({
+      code: 'update_required',
+      message: 'Update Podcst to keep using this app',
+    });
+    expect(stateValidator('error')(await ask(native()).json())).toBe(true);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(response.headers.get('vary')).toBeNull();
+    for (const build of [38, 39, 2100000000])
+      expect(passes(ask(native(agent('iOS', build))))).toBe(true);
+  });
+
+  test('builds are compared, not marketing versions', () => {
+    process.env.NATIVE_MINIMUM_BUILD_ANDROID = '120';
+    expect(ask(native(agent('Android', 119, '9.9'))).status).toBe(426);
+    expect(passes(ask(native(agent('Android', 120, '1.0'))))).toBe(true);
+  });
+
+  test('each platform answers only to its own minimum', () => {
+    process.env.NATIVE_MINIMUM_BUILD_IOS = '38';
+    expect(passes(ask(native(agent('Android', 1))))).toBe(true);
+    process.env.NATIVE_MINIMUM_BUILD_ANDROID = '5';
+    expect(ask(native(agent('Android', 4))).status).toBe(426);
+    expect(passes(ask(native(agent('iOS', 38))))).toBe(true);
+  });
+
+  test('a marked request that does not state a build is below any minimum', () => {
+    process.env.NATIVE_MINIMUM_BUILD_ANDROID = '1';
+    for (const userAgent of [
+      undefined,
+      '',
+      'Podcst/38 CFNetwork/3826.500.131 Darwin/25.1.0',
+      'okhttp/5.0',
+      'Podcst/1.0 (+https://www.podcst.app; iOS)',
+      agent('iOS', 0),
+      agent('iOS', '1.5'),
+      agent('Windows', 9),
+      `Mozilla/5.0 ${agent('iOS', 99)}`,
+    ])
+      expect(ask(native(userAgent)).status).toBe(426);
+  });
+
+  test('requests without the native marker are never refused', () => {
+    process.env.NATIVE_MINIMUM_BUILD_IOS = '38';
+    process.env.NATIVE_MINIMUM_BUILD_ANDROID = '38';
+    for (const headers of [
+      {},
+      { 'user-agent': agent('iOS', 1) },
+      {
+        'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)',
+      },
+      { 'x-podcst-client': 'web', 'user-agent': agent('iOS', 1) },
+    ] as Record<string, string>[]) {
+      const response = ask(headers);
+      expect(passes(response)).toBe(true);
+      expect(response.headers.get('vary')).toBeNull();
+    }
+  });
+
+  test('every API route and method is covered, and nothing outside it', () => {
+    process.env.NATIVE_MINIMUM_BUILD_IOS = '38';
+    const retired = native(agent('iOS', 1));
+    for (const [method, path] of [
+      ['GET', '/api/top'],
+      ['GET', '/api/episodes/1'],
+      ['GET', '/api/auth/session'],
+      ['PUT', '/api/progress'],
+      ['POST', '/api/subscriptions'],
+      ['POST', '/api/account/deletion'],
+      ['DELETE', '/api/account/deletion'],
+      ['GET', '/api/account/deletion/status'],
+      ['POST', '/api/auth/logout/extra'],
+    ])
+      expect(ask(retired, path, method).status).toBe(426);
+    expect(ask(retired, '/us/feed/top').status).not.toBe(426);
+    expect(ask(retired, '/episodes/1').status).not.toBe(426);
+  });
+
+  test('a retired build can still reconcile a deletion and sign out', () => {
+    process.env.NATIVE_MINIMUM_BUILD_IOS = '38';
+    for (const path of ['/api/account/deletion/status', '/api/auth/logout'])
+      for (const userAgent of [agent('iOS', 1), undefined])
+        expect(passes(ask(native(userAgent), path, 'POST'))).toBe(true);
+  });
+
+  test('an unusable setting refuses nothing', () => {
+    for (const value of ['', ' ', 'abc', '1.0', '-3', '0', '38 builds']) {
+      process.env.NATIVE_MINIMUM_BUILD_IOS = value;
+      expect(passes(ask(native(agent('iOS', 1))))).toBe(true);
+      expect(passes(ask(native()))).toBe(true);
+    }
+    process.env.NATIVE_MINIMUM_BUILD_IOS = ' 38 ';
+    expect(ask(native(agent('iOS', 37))).status).toBe(426);
+  });
+
+  test('retirement is decided before the origin check', () => {
+    process.env.NATIVE_MINIMUM_BUILD_ANDROID = '10';
+    const response = ask(
+      { ...native(agent('Android', 9)), origin: 'https://untrusted.invalid' },
+      '/api/progress',
+      'PUT',
+    );
+    expect(response.status).toBe(426);
   });
 });

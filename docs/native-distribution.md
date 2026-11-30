@@ -228,6 +228,42 @@ internal-testing artifact. Under Play App Signing the installed APK uses the
 **app-signing certificate**, not normally the upload certificate. Verify the
 actual installed signer against Play Console, including any rotation lineage.
 
+## Retiring a build
+
+Every native request names its build: `User-Agent` follows `client.userAgent` in
+[`contracts/playback/rules.json`](../contracts/playback/rules.json), for example
+`Podcst/1.0 (+https://www.podcst.app; iOS; build 38)`. The build is the store
+build number (iOS `CFBundleVersion`, Android `versionCode`), not the marketing
+version, which stays `1.0` across Android CI builds. It must be a plain positive
+integer on both platforms; a dotted iOS build string does not parse and counts as
+below any minimum.
+
+Two optional settings retire builds, read by the proxy on every `/api/*` request:
+
+| Setting | Value |
+| --- | --- |
+| `NATIVE_MINIMUM_BUILD_IOS` | Lowest iOS build still served, a positive integer |
+| `NATIVE_MINIMUM_BUILD_ANDROID` | Lowest Android version code still served, a positive integer |
+
+A native request below its platform's minimum receives 426 `update_required` and
+the app shows an update prompt linking to its store. Unset, empty or malformed
+settings refuse nothing, so a missing setting cannot take the API down; it also
+means a mistyped value silently retires nothing. Once either is set, a native
+request that does not state a build is refused. Browsers are never affected.
+Deletion status checks and sign-out stay open to retired builds. The full rule is
+in the [API contract](../contracts/api/README.md#conventions).
+
+Vercel and Fly are separate origins with separate settings; set both, then
+redeploy each, because neither applies a changed setting to a running deployment.
+Before raising a minimum, confirm the replacement build is live in that store for
+every user, not merely uploaded: a retired build can do nothing but update. Local
+and CI debug builds report build `1` and are refused by any minimum above it.
+Afterwards, check each origin with a request that carries `X-Podcst-Client: native`
+and a retired `User-Agent` (expect 426), the minimum itself (expect 200), and no
+marker at all (expect 200). To undo, lower or remove the setting and redeploy;
+running apps retry after the refusal's `Retry-After` (five minutes) and drop the
+prompt once the refused request succeeds.
+
 ## Associations and authentication
 
 Compare verified distribution identities with

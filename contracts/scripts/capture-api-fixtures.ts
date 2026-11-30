@@ -81,7 +81,7 @@ async function request(capture: Capture): Promise<Json> {
       Accept: 'application/json',
       ...(capture.body && {
         'Content-Type': 'application/json',
-        'X-Podcst-Client': 'native',
+        Origin: origin,
       }),
     },
     body: capture.body && JSON.stringify(capture.body),
