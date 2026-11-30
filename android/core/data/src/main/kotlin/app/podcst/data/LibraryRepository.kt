@@ -142,8 +142,7 @@ class LibraryRepository(
                 if (!active(owner, epoch) || durable.account(account).generation != syncGeneration) return@withLock
                 durable.error(account, "Follow sync paused: ${failure.message}. Pending work retained.")
                 val code = failure.fence
-                if (failure.unauthenticated) scopes.suspendSync()
-                else if (code != null) {
+                if (code != null) {
                     durable.change(account) { it.copy(followBlocked = code) }
                     durable.error(account, "Subscription syncing is paused. Saved changes are retained.")
                 } else backoff.failed(failure)

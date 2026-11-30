@@ -27,7 +27,8 @@ class StateRecoveryTest {
     private val application = RuntimeEnvironment.getApplication()
     private val file = File(application.noBackupFilesDir, UUID.randomUUID().toString())
     private val durable = DurableState(file)
-    private val scopes = Scopes(application, "owner", durable).also { it.resumeSync("owner") }
+    private val session = sessionOf("owner")
+    private val scopes = Scopes(application, session, durable)
     private val old = "17adbd84-d0e4-4e2d-ad9f-b084efee3211"
     private val next = "17adbd84-d0e4-4e2d-ad9f-b084efee3212"
     private val id = StateID("152")
@@ -157,7 +158,7 @@ class StateRecoveryTest {
         val recovery = StateRecovery(server().api, scopes)
         val choice = checkNotNull(recovery.prepare())
         scopes.switch("other")
-        scopes.resumeSync("other")
+        session.verify("other")
         val saved = durable.account("owner")
         assertTrue(runCatching { recovery.useSyncedVersion(choice) }.isFailure)
         assertEquals(saved, durable.account("owner"))

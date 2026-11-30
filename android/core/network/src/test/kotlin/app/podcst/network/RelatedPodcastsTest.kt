@@ -1,6 +1,7 @@
 package app.podcst.network
 
 import app.podcst.model.Podcast
+import app.podcst.network.testing.MemoryCookies
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -14,7 +15,7 @@ class RelatedPodcastsTest {
     @Test fun recommendationsUseTheCanonicalIdAndRegionWithoutSendingOrUpdatingSessionCookies() = runTest {
         MockWebServer().use { server ->
             server.start()
-            val cookies = MemoryCookies().apply { write("current") }
+            val cookies = MemoryCookies("current")
             val api = PodcstApi(OkHttpClient(), cookies, USER_AGENT, server.url("/"))
             server.enqueue(MockResponse.Builder().body("""[{"id":"42","itunes_id":"1234","title":"Related show","author":"Publisher","cover":"https://example.test/art.jpg","count":17}]""")
                 .addHeader("Set-Cookie", "session=unrelated; Path=/").build())

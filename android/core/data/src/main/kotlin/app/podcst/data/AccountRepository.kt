@@ -27,14 +27,14 @@ class AccountRepository(
     fun start(scope: CoroutineScope) {
         scope.launch {
             var current: String? = null
-            session.session.map { it.user?.id to it.loading }.distinctUntilChanged().collect { (accountId, loading) ->
+            session.session.map { it.user?.id to (it.standing == Standing.Verified && !it.loading) }.distinctUntilChanged().collect { (accountId, verified) ->
                 if (accountId != current) {
                     current = accountId
                     state.value = null
                     synced = null
                     pending = false
                 }
-                if (accountId != null && !loading) attempt { load(accountId) }
+                if (accountId != null && verified) attempt { load(accountId) }
             }
         }
         scope.launch {
@@ -67,8 +67,8 @@ class AccountRepository(
     }
 
     private suspend fun push(defaults: AudioOptions) {
-        val accountId = session.user?.id ?: return
         pending = true
+        val accountId = session.session.value.run { user?.id.takeIf { standing == Standing.Verified } } ?: return
         val saved = api.savePreferences(defaults)
         if (session.user?.id != accountId) return
         pending = false

@@ -21,7 +21,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class CatalogPreviewTest {
     private val context = RuntimeEnvironment.getApplication()
-    private val scopes = Scopes(context, null)
+    private val session = sessionOf(null)
+    private val scopes = Scopes(context, session)
     private val source = Podcast(id = 152, feed = "https://example.test/daily.xml", title = "Daily fixture", cover = "https://example.test/cover.jpg")
     private val info = """{"id":"152","feed":"${source.feed}","title":"Daily fixture","description":"A show about everyday life."}"""
 
@@ -80,7 +81,7 @@ class CatalogPreviewTest {
         val catalog = CatalogRepository(server.api, scopes)
         val pending = async { runCatching { catalog.info(source) } }
         arrived.await()
-        scopes.suspendSync()
+        session.suspend()
         release.complete(Unit)
         assertTrue(pending.await().exceptionOrNull() is CancellationException)
     }

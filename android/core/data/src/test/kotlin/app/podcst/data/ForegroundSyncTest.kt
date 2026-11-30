@@ -53,11 +53,12 @@ class ForegroundSyncTest {
 
     private fun TestScope.open(account: String?): App {
         val clock = { now.inWholeMilliseconds }
-        val scopes = Scopes(application, account, DurableState(File(directory, "state.json"))).also { it.resumeSync(account); opened = it }
+        val session = sessionOf(account)
+        val scopes = Scopes(application, session, DurableState(File(directory, "state.json"))).also { opened = it }
         val api = FakeServer { call -> asked += now to call; refusal(call) ?: answer(call) }.api
         val library = LibraryRepository(api, scopes, CatalogRepository(api, scopes, clock), clock)
         val progress = ProgressRepository(api, scopes, scheduler, clock)
-        val stars = StarRepository(File(directory, "stars.json"), api.starRemote(), backgroundScope, account, clock, UnconfinedTestDispatcher(testScheduler)).also { it.resumeSync(account) }
+        val stars = StarRepository(File(directory, "stars.json"), api.starRemote(), backgroundScope, session, clock, UnconfinedTestDispatcher(testScheduler)).also { it.resumeSync(account) }
         return App(scopes, ForegroundSync(stars, progress, library), progress, library)
     }
 

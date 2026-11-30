@@ -30,7 +30,7 @@ fun EntryProviderScope<NavKey>.libraryEntries(graph: AppGraph, navigator: Naviga
         val model = viewModel { LibraryViewModel(graph.library, graph.progress, graph.stars, graph.downloads, graph.playback) }
         val state by model.state.collectAsStateWithLifecycle()
         val owner by graph.scopes.current.collectAsStateWithLifecycle()
-        val verified by graph.scopes.verification.collectAsStateWithLifecycle()
+        val verified by graph.scopes.verification.collectAsStateWithLifecycle(graph.scopes.verified)
         val scope = rememberCoroutineScope()
         LifecycleResumeEffect(model, owner, verified) {
             val refresh = if (verified) scope.launch { model.refreshProgress() } else null
@@ -64,7 +64,7 @@ fun EntryProviderScope<NavKey>.libraryEntries(graph: AppGraph, navigator: Naviga
         }
         val state by model.state.collectAsStateWithLifecycle()
         val owner by graph.scopes.current.collectAsStateWithLifecycle()
-        val verified by graph.scopes.verification.collectAsStateWithLifecycle()
+        val verified by graph.scopes.verification.collectAsStateWithLifecycle(graph.scopes.verified)
         val scope = rememberCoroutineScope()
         LifecycleResumeEffect(model, owner, verified) {
             val refresh = if (verified) scope.launch { model.refreshProgress() } else null

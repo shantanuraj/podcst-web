@@ -43,8 +43,8 @@ class CatalogRepository(
     private val detailPages = MutableStateFlow<DetailPages?>(null)
     private data class RelatedKey(val owner: Scope, val epoch: Long, val id: Long, val locale: String)
     private val relatedRequests = mutableMapOf<RelatedKey, CompletableDeferred<List<Podcast>>>()
-    val freshness: Flow<Map<Long, FeedFreshness>> = combine(scopes.current, scopes.verification, seen) { owner, verified, snapshot ->
-        if (snapshot?.owner === owner && snapshot.epoch == scopes.epoch && (owner.accountId == null || verified)) snapshot.values else emptyMap()
+    val freshness: Flow<Map<Long, FeedFreshness>> = combine(scopes.current, scopes.readability, seen) { owner, reading, snapshot ->
+        if (snapshot?.owner === owner && snapshot.epoch == scopes.epoch && reading) snapshot.values else emptyMap()
     }
 
     fun readerActive(): () -> Boolean {
@@ -54,8 +54,10 @@ class CatalogRepository(
     }
 
     private fun readerActive(owner: Scope, epoch: Long): () -> Boolean {
-        return { scopes.current.value === owner && scopes.epoch == epoch && (owner.accountId == null || scopes.verified) }
+        return { scopes.current.value === owner && scopes.epoch == epoch && scopes.reading }
     }
+
+    private fun withheld(private: Boolean) = private && (scopes.current.value.accountId == null || !scopes.verified)
 
     fun chart(region: Region): Flow<List<Podcast>> = scopes.current.flatMapLatest { scope ->
         scope.database.podcasts().observeChart(region.code).map { rows -> rows.map { it.domain() } }
@@ -76,7 +78,7 @@ class CatalogRepository(
         val owner = scopes.current.value
         val epoch = scopes.epoch
         val result = api.search(term, region.code)
-        if (scopes.current.value !== owner || scopes.epoch != epoch || owner.accountId != null && !scopes.verified) throw CancellationException("Account changed")
+        if (scopes.current.value !== owner || scopes.epoch != epoch || !scopes.reading) throw CancellationException("Account changed")
         return if (owner.accountId == null) result.filterNot { it.isPrivate } else result
     }
 
@@ -93,7 +95,7 @@ class CatalogRepository(
     suspend fun info(podcast: Podcast): Podcast {
         val id = podcast.id?.takeIf { it > 0 } ?: return podcast
         val active = readerActive()
-        if (!active() || podcast.isPrivate && scopes.current.value.accountId == null) throw CancellationException("Account changed")
+        if (!active() || withheld(podcast.isPrivate)) throw CancellationException("Account changed")
         val result = api.podcastInfo(id)
         currentCoroutineContext().ensureActive()
         if (!active() || result.isPrivate && scopes.current.value.accountId == null) throw CancellationException("Account changed")
@@ -103,7 +105,7 @@ class CatalogRepository(
     suspend fun latest(podcast: Podcast): Episode? {
         val id = podcast.id?.takeIf { it > 0 } ?: return null
         val active = readerActive()
-        if (!active() || podcast.isPrivate && scopes.current.value.accountId == null) throw CancellationException("Account changed")
+        if (!active() || withheld(podcast.isPrivate)) throw CancellationException("Account changed")
         val result = api.episodes(id, limit = 1).episodes.firstOrNull()
         currentCoroutineContext().ensureActive()
         if (!active() || result?.isPrivate == true && scopes.current.value.accountId == null) throw CancellationException("Account changed")
@@ -226,9 +228,10 @@ class CatalogRepository(
         val owner = scopes.current.value
         val epoch = scopes.epoch
         val active = readerActive()
+        if (withheld(podcast.isPrivate)) throw CancellationException("Private catalogue requires a verified account")
         return try { request() } catch (failure: ApiException) {
             checkDetail(active, podcast)
-            if (failure.status in listOf(401, 403, 404)) {
+            if (failure.status in listOf(401, 403, 404) && (owner.accountId == null || scopes.verified)) {
                 val id = requireNotNull(podcast.id)
                 detailPages.update { previous ->
                     val current = previous?.takeIf { it.owner === owner && it.epoch == epoch }
@@ -255,7 +258,7 @@ class CatalogRepository(
 
     suspend fun chapters(episode: Episode): EpisodeChapters {
         val active = readerActive()
-        if (!active() || episode.isPrivate && scopes.current.value.accountId == null) throw CancellationException("Account changed")
+        if (!active() || withheld(episode.isPrivate)) throw CancellationException("Account changed")
         val result = api.episodeChapters(episode)
         currentCoroutineContext().ensureActive()
         if (!active()) throw CancellationException("Account changed")
@@ -360,7 +363,7 @@ class CatalogRepository(
         val epoch = scopes.epoch
         suspend fun checkReader() {
             currentCoroutineContext().ensureActive()
-            if (scopes.current.value !== owner || scopes.epoch != epoch || owner.accountId != null && !scopes.verified) throw CancellationException("Account changed")
+            if (scopes.current.value !== owner || scopes.epoch != epoch || !scopes.reading) throw CancellationException("Account changed")
         }
         val existing = owner.database.podcasts().byId(id)
         checkReader()
@@ -404,7 +407,7 @@ class CatalogRepository(
     internal suspend fun store(podcasts: List<Podcast>, complete: Boolean? = null, owner: Scope = scopes.current.value) {
         val epoch = scopes.epoch
         if (scopes.current.value !== owner) throw CancellationException("Account changed")
-        if (owner.accountId != null && !scopes.verified) throw CancellationException("Account is not verified")
+        if (!scopes.reading) throw CancellationException("Account is not verified")
         if (owner.accountId == null && podcasts.any { it.isPrivate || it.episodes.any { episode -> episode.isPrivate } }) throw CancellationException("Private catalogue requires a verified account")
         val database = owner.database
         database.withTransaction {
@@ -432,7 +435,7 @@ class CatalogRepository(
                     if (podcast.id != null) db.execSQL("DELETE FROM legacy_podcast_source WHERE feed = ?", arrayOf(podcast.feed))
                 }
             }
-            if (scopes.current.value !== owner || scopes.epoch != epoch || owner.accountId != null && !scopes.verified) throw CancellationException("Account changed")
+            if (scopes.current.value !== owner || scopes.epoch != epoch || !scopes.reading) throw CancellationException("Account changed")
         }
         if (scopes.current.value !== owner || scopes.epoch != epoch) throw CancellationException("Account changed")
         seen.update { previous -> Seen(owner, epoch, (previous?.takeIf { it.owner === owner && it.epoch == epoch }?.values.orEmpty()) + podcasts.mapNotNull { podcast -> podcast.id?.let { id -> podcast.freshness?.let { id to it } } }.toMap()) }

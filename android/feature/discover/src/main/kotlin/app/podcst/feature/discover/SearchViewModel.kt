@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import app.podcst.data.CatalogRepository
 import app.podcst.data.Preferences
 import app.podcst.data.SessionRepository
+import app.podcst.data.SessionState
 import app.podcst.model.Podcast
 import app.podcst.model.Region
 import kotlin.coroutines.cancellation.CancellationException
@@ -65,6 +66,8 @@ data class SearchState(
     val signedIn: Boolean = false,
 )
 
+private val SessionState.account: String? get() = user?.id.takeUnless { signInRequired }
+
 class SearchViewModel(
     catalog: CatalogRepository,
     private val preferences: Preferences,
@@ -75,14 +78,14 @@ class SearchViewModel(
     val state: StateFlow<SearchState> = combine(
         searches(
             combine(snapshotFlow { query.trim() }, preferences.region, session.session) { term, region, current ->
-                SearchRequest(term, region, current.user?.id, current.loading)
+                SearchRequest(term, region, current.account, current.loading)
             },
             catalog::search,
         ),
         preferences.recentSearches,
         session.session,
-    ) { outcome, recent, current -> SearchState(outcome, recent, current.user != null) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchState(signedIn = session.user != null))
+    ) { outcome, recent, current -> SearchState(outcome, recent, current.account != null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchState(signedIn = session.session.value.account != null))
 
     fun remember() {
         val term = recentTerm(query) ?: return

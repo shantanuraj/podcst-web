@@ -114,7 +114,7 @@ internal fun WireListEpisodePage.domain() = ListEpisodePage(listId, revision, it
 }, nextCursor, protocol, accountId, generation)
 
 @Serializable internal data class WirePublicEpisode(val podcast: WirePodcast, val episode: WireEpisode)
-@Serializable internal data class WireSession(val user: WireUser? = null)
+@Serializable internal data class WireSession(val user: WireUser?)
 @Serializable internal data class WireProgress(val episode: WireEpisode, val position: Double)
 @Serializable internal data class WireIdentity(@Serializable(CatalogueId::class) val id: Long)
 @Serializable internal data class WireSuccess(val success: Boolean = false)

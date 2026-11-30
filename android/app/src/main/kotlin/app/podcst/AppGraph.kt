@@ -15,6 +15,7 @@ import app.podcst.data.Scope
 import app.podcst.data.Scopes
 import app.podcst.data.SecureStore
 import app.podcst.data.SessionRepository
+import app.podcst.data.Standing
 import app.podcst.data.StarRepository
 import app.podcst.data.starRemote
 import app.podcst.data.WorkManagerScheduler
@@ -51,16 +52,16 @@ class AppGraph(application: Application) {
     val session = SessionRepository(application, api)
     val deletion = app.podcst.data.AccountDeletionRepository(application, api, session)
     val account = AccountRepository(api, session, preferences)
-    val scopes = Scopes(application, null)
+    val scopes = Scopes(application, session.session)
     val scheduler = WorkManagerScheduler(application)
     val catalog = CatalogRepository(api, scopes)
     val retained = app.podcst.data.RetainedState(scopes, api, catalog)
     val library = LibraryRepository(api, scopes, catalog)
     val progress = ProgressRepository(api, scopes, scheduler)
     val recovery = app.podcst.data.StateRecovery(api, scopes)
-    val stars = StarRepository(File(application.noBackupFilesDir, "episode-lists.json"), api.starRemote(), scope, session.user?.id)
+    val stars = StarRepository(File(application.noBackupFilesDir, "episode-lists.json"), api.starRemote(), scope, session.session)
     val foreground = ForegroundSync(stars, progress, library)
-    val media = MediaStore(application, client, userAgent)
+    val media = MediaStore(application, client, userAgent).apply { accountId = session.user?.id }
     val downloads = Downloads(application, media, DownloadsService::class.java, scope)
     val artwork = ArtworkStore(application, client, scopes.current.value.key)
     val playback = PlaybackCoordinator(
@@ -84,8 +85,7 @@ class AppGraph(application: Application) {
                 preview.stop()
                 scopes.checkpoint()
                 stars.checkpoint()
-                scopes.suspendSync()
-                stars.suspendSync()
+                session.suspendForDeletion()
                 api.beginAuthentication()
             }
         }
@@ -110,19 +110,24 @@ class AppGraph(application: Application) {
             scopes.checkpoint()
             stars.checkpoint()
         }
-        session.suspendAccountSync = { stars.suspendSync(); scopes.suspendSync() }
-        session.suspendAccountWork = { session.suspendAccountSync?.invoke(); playback.beginAccountChange(); preview.stop() }
+        session.suspendAccountSync = stars::suspendSync
+        session.suspendAccountWork = { stars.retire(); playback.beginAccountChange(); preview.stop() }
         session.resumeAccountWork = { account ->
-            scopes.resumeSync(account)
             stars.resumeSync(account)
             playback.resumeAccountWork()
             scope.launch { foreground.refresh() }
         }
         application.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { scope.launch { deletion.resume(); foreground.refresh() } }
+            override fun onAvailable(network: Network) {
+                scope.launch {
+                    if (session.session.value.run { standing == Standing.Unverified && !loading }) session.restore()
+                    deletion.resume()
+                    foreground.refresh()
+                }
+            }
         })
         session.accountChange = AccountChange { accountId ->
-            stars.suspendSync()
+            stars.retire()
             preview.stop()
             playback.checkpointAndSuspend()
             stars.switchAccount(accountId, activate = false)

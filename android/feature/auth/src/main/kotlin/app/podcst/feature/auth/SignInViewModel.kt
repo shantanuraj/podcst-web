@@ -24,7 +24,7 @@ data class SignInState(
 }
 
 class SignInViewModel(private val session: SessionRepository) : ViewModel() {
-    private val form = MutableStateFlow(SignInState())
+    private val form = MutableStateFlow(SignInState(email = session.session.value.run { user?.email.takeIf { signInRequired } }.orEmpty()))
 
     val state: StateFlow<SignInState> = combine(form, session.session) { form, session -> form.copy(error = session.error) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), form.value)

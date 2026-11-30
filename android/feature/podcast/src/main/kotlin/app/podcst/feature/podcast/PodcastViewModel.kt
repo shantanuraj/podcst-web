@@ -165,7 +165,7 @@ class PodcastViewModel(
             unplayed = page.query.unplayed,
         )
     }.combine(related) { state, related -> state.copy(related = related) }
-        .combine(session.session) { state, session -> state.copy(canFilterUnplayed = !session.loading && session.user != null) }
+        .combine(session.session) { state, session -> state.copy(canFilterUnplayed = !session.loading && session.user != null && !session.signInRequired) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PodcastScreenState(route))
 
     fun refresh() = reader.refresh()

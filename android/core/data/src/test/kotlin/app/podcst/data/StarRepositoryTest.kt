@@ -6,6 +6,7 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -27,8 +28,8 @@ class StarRepositoryTest {
     private val file = File(directory, "stars.json")
     @After fun clean() { directory.deleteRecursively() }
     private var now = 0L
-    private fun TestScope.repository(remote: Remote = Remote(), account: String? = "owner", writer: ((ByteArray) -> Unit)? = null) =
-        StarRepository(file, remote, backgroundScope, account, { now }, UnconfinedTestDispatcher(testScheduler), writer).also { it.resumeSync(account) }
+    private fun TestScope.repository(remote: Remote = Remote(), account: String? = "owner", writer: ((ByteArray) -> Unit)? = null, session: MutableStateFlow<SessionState> = sessionOf(account)) =
+        StarRepository(file, remote, backgroundScope, session, { now }, UnconfinedTestDispatcher(testScheduler), writer).also { it.resumeSync(account) }
     private fun saved() = Json.decodeFromString<Map<String, StarScope>>(file.readText()).getValue(Scope.key("owner"))
     private fun seed(legacy: Boolean = false, ack: Boolean = false) {
         val scope = StarScope(listId = LIST, accountId = if (legacy) null else "owner", generation = if (legacy) null else GENERATION)
@@ -107,10 +108,12 @@ class StarRepositoryTest {
 
     @Test fun guestUnionWaitsForVerificationAndConsumesExactlyOnce() = runTest {
         val remote = Remote()
-        val stars = repository(remote, null)
+        val session = sessionOf(null)
+        val stars = repository(remote, null, session = session)
         assertTrue(stars.star(episode(1)))
         stars.switchAccount("owner", activate = false)
         assertTrue(repository(remote, null).status.value.items.isNotEmpty())
+        session.verify("owner")
         stars.resumeSync("owner")
         stars.refresh()
         assertEquals(listOf(1L), stars.status.value.items.map { it.id })

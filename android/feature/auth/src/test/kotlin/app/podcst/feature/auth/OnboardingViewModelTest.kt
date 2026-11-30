@@ -8,9 +8,11 @@ import app.podcst.data.CatalogRepository
 import app.podcst.data.Preferences
 import app.podcst.data.Scopes
 import app.podcst.data.SessionRepository
+import app.podcst.data.SessionState
 import app.podcst.model.Region
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -32,7 +34,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class OnboardingViewModelTest {
     private val application = RuntimeEnvironment.getApplication()
-    private val scopes = Scopes(application, null)
+    private val scopes = Scopes(application, MutableStateFlow(SessionState()))
     private val preferences = Preferences(application)
 
     @Before

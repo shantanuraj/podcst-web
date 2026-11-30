@@ -7,6 +7,8 @@ import app.podcst.model.EpisodeQuery
 import app.podcst.model.EpisodeSort
 import app.podcst.model.Podcast
 import app.podcst.model.SortDirection
+import app.podcst.model.User
+import app.podcst.network.ApiException
 import app.podcst.network.testing.FakeServer
 import app.podcst.network.testing.Reply
 import kotlinx.coroutines.CancellationException
@@ -26,7 +28,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class CatalogDetailTest {
     private val context = RuntimeEnvironment.getApplication()
-    private val scopes = Scopes(context, null)
+    private val session = sessionOf(null)
+    private val scopes = Scopes(context, session)
     private val source = Podcast(id = 152, feed = "https://example.test/daily.xml", title = "Daily fixture", cover = "https://example.test/cover.jpg")
     private val body = """{"episodes":[{"id":"25","guid":"episode-25","title":"Latest episode","file":{"url":"https://example.test/latest.mp3"}}],"total":2000,"hasMore":true,"nextCursor":30,"freshness":{"content":"cached","state":"fresh","checkedAtMs":1000,"retryAtMs":null}}"""
 
@@ -72,7 +75,7 @@ class CatalogDetailTest {
         val catalog = CatalogRepository(server.api, scopes)
         val reading = async { runCatching { catalog.detailPage(source, EpisodeQuery(), null) } }
         arrived.await()
-        scopes.suspendSync()
+        session.suspend()
         release.complete(Unit)
         assertTrue(reading.await().exceptionOrNull() is CancellationException)
         assertTrue(scopes.database.episodes().catalog(source.feed).isEmpty())
@@ -83,7 +86,7 @@ class CatalogDetailTest {
         val catalog = CatalogRepository(FakeServer { Reply(body) }.api, scopes)
         catalog.detailPage(source, EpisodeQuery(), null)
         assertEquals(1, catalog.cachedDetail(source)!!.episodes.size)
-        scopes.suspendSync()
+        session.suspend()
         assertEquals(1, catalog.cachedDetail(source)!!.episodes.size)
     }
     @Test fun terminalAccessFailureInvalidatesDetailSnapshotButKeepsRetainedEpisodes() = runTest {
@@ -97,6 +100,37 @@ class CatalogDetailTest {
         assertNull(catalog.cachedDetail(source))
         assertEquals(1, scopes.database.episodes().catalog(source.feed).size)
         assertFalse(scopes.database.podcasts().byId(152)!!.complete)
+    }
+
+    @Test fun signInRequiredReadsAnonymouslyAndNoAnonymousAnswerInvalidatesTheAccountCache() = runTest {
+        scopes.switch("owner")
+        session.value = SessionState(User("owner", "owner@podcst.test"), Standing.SignInRequired, loading = false)
+        try {
+            var reply = Reply(body)
+            val server = FakeServer { reply }
+            val catalog = CatalogRepository(server.api, scopes)
+            val page = catalog.detailPage(source, EpisodeQuery(), null)
+            assertNull(server.calls.single().credential)
+            assertEquals(page.episodes.map { it.identity }, catalog.cachedDetail(source)!!.episodes.map { it.identity })
+            for (status in listOf(401, 403, 404)) {
+                reply = Reply("""{"message":"Podcast not found"}""", status)
+                assertEquals(status, (runCatching { catalog.detailPage(source, EpisodeQuery(), null) }.exceptionOrNull() as ApiException).status)
+                assertEquals(page.episodes.map { it.identity }, catalog.cachedDetail(source)!!.episodes.map { it.identity })
+            }
+
+            val private = source.copy(id = 153, feed = "https://example.test/private.xml", isPrivate = true)
+            catalog.store(listOf(private.copy(episodes = listOf(episode(7).copy(feed = private.feed, isPrivate = true)))), complete = true)
+            val asked = server.calls.size
+            assertTrue(runCatching { catalog.detailPage(private, EpisodeQuery(), null) }.exceptionOrNull() is CancellationException)
+            assertTrue(runCatching { catalog.detailInfo(private) }.exceptionOrNull() is CancellationException)
+            assertTrue(runCatching { catalog.refreshDetail(private) }.exceptionOrNull() is CancellationException)
+            assertTrue(runCatching { catalog.info(private) }.exceptionOrNull() is CancellationException)
+            assertEquals(asked, server.calls.size)
+            assertEquals(listOf(7L), catalog.cachedDetail(private)!!.episodes.map { it.id })
+        } finally {
+            scopes.switch(null)
+            PodcstDatabase.delete(context, Scope.key("owner"))
+        }
     }
 
     @Test fun missingContentRecheckDoesNotReplaceUsableFirstPage() = runTest {
@@ -115,7 +149,7 @@ class CatalogDetailTest {
         val catalog = CatalogRepository(server.api, scopes)
         val first = catalog.detailPage(source, EpisodeQuery(), null)
         scopes.close()
-        val restarted = Scopes(context, null)
+        val restarted = Scopes(context, sessionOf(null))
         try {
             val offline = FakeServer { error("Offline reads must not touch network") }
             val cached = CatalogRepository(offline.api, restarted).cachedDetail(source)!!
@@ -133,7 +167,7 @@ class CatalogDetailTest {
         catalog.detailPage(route, EpisodeQuery(), null)
         catalog.detailInfo(route)
         scopes.close()
-        val restarted = Scopes(context, null)
+        val restarted = Scopes(context, sessionOf(null))
         try {
             val restored = CatalogRepository(server.api, restarted).cachedDetail(route)!!
             assertEquals(source.feed, restored.episodes.single().feed)
@@ -152,7 +186,7 @@ class CatalogDetailTest {
         catalog.detailPage(source, EpisodeQuery(search = "unrelated"), null)
         catalog.detailPage(source, EpisodeQuery(), null)
         scopes.close()
-        val restarted = Scopes(context, null)
+        val restarted = Scopes(context, sessionOf(null))
         try {
             val offline = FakeServer { error("Offline reads must not touch network") }
             val cached = CatalogRepository(offline.api, restarted).cachedDetail(source)!!
@@ -175,7 +209,7 @@ class CatalogDetailTest {
         catalog.detailInfo(source)
         catalog.detailPage(source, EpisodeQuery(search = "unrelated"), null)
         scopes.close()
-        val restarted = Scopes(context, null)
+        val restarted = Scopes(context, sessionOf(null))
         try {
             val offline = FakeServer { error("Offline reads must not touch network") }
             val cached = CatalogRepository(offline.api, restarted).cachedDetail(source)!!

@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -62,7 +63,7 @@ class StarRepository(
     file: File,
     private val remote: StarRemote,
     private val scope: CoroutineScope,
-    accountId: String? = null,
+    private val session: StateFlow<SessionState>,
     private val clock: () -> Long = System::currentTimeMillis,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val write: ((ByteArray) -> Unit)? = null,
@@ -73,18 +74,19 @@ class StarRepository(
     private val sender = Mutex()
     private val generation = AtomicLong()
     private var readable = true
-    @Volatile private var authenticationPaused = accountId != null
     @Volatile private var root: Map<String, StarScope> = try {
         if (file.exists() || File(file.path + ".bak").exists()) decode(this.file.readFully()) else emptyMap()
     } catch (_: Exception) { readable = false; emptyMap() }
-    private val state = MutableStateFlow(StarsState(accountId, ready = readable && accountId == null, error = if (readable) null else "Starred episodes on this device couldn’t be opened. Nothing has been removed."))
+    private val state = MutableStateFlow(StarsState(session.value.user?.id, ready = readable, error = if (readable) null else "Starred episodes on this device couldn’t be opened. Nothing has been removed."))
     val status = state.asStateFlow()
     val starred = status.map { state -> state.items.mapNotNull { it.episode } }.distinctUntilChanged()
     val episodeIds = status.map { state -> state.items.map { it.id }.toSet() }.distinctUntilChanged()
     private val backoff = Backoff(clock)
     private var lastSync = 0L
 
-    init { publish(generation.get(), accountId, root[Scope.key(accountId)] ?: StarScope(identityVersion = 2)) }
+    init { state.value.accountId.let { publish(generation.get(), it, root[Scope.key(it)] ?: StarScope(identityVersion = 2)) } }
+
+    private fun awaitsSignIn(account: String) = session.value.run { signInRequired && user?.id == account }
 
     suspend fun star(episode: Episode): Boolean = edit(episode.id, ListChange.Operation.Add, episode)
     suspend fun unstar(episode: Episode): Boolean = edit(episode.id, ListChange.Operation.Remove)
@@ -119,14 +121,17 @@ class StarRepository(
     }
 
     fun suspendSync() {
-        authenticationPaused = true
         val token = generation.incrementAndGet()
-        state.update { it.copy(items = emptyList(), ready = false, revision = token) }
+        state.update { it.copy(revision = token) }
+    }
+
+    fun retire() {
+        suspendSync()
+        state.update { it.copy(items = emptyList(), ready = false) }
     }
 
     fun resumeSync(accountId: String?) {
         if (state.value.accountId != accountId) return
-        authenticationPaused = false
         scope.launch { refresh() }
     }
 
@@ -144,7 +149,6 @@ class StarRepository(
                 publish(token, accountId, next[Scope.key(accountId)] ?: StarScope(identityVersion = 2))
             }
         }
-        authenticationPaused = !activate
         backoff.reset()
     }
 
@@ -171,22 +175,20 @@ class StarRepository(
     }
 
     suspend fun refresh() {
-        if (authenticationPaused || !readable || backoff.waiting || !sender.tryLock()) return
+        if (!readable || !sender.tryLock()) return
         val token = generation.get()
         val account = state.value.accountId
         try {
-            if (account == null) {
+            if (account == null || awaitsSignIn(account)) {
+                if (state.value.ready) return
                 view(token) { it.copy(ready = true) }
-                change(token, null) {}
+                change(token, account) {}
                 return
             }
+            if (!session.value.syncs(account) || backoff.waiting) return
             val confirmed = remote.accountId()
             checkCurrent(token)
-            if (confirmed != account) {
-                view(token) { it.copy(ready = false, items = emptyList()) }
-                change(token, account) { it.episodes = emptyMap(); it.snapshot = null }
-                throw IOException("Session changed")
-            }
+            if (confirmed != account) return
             view(token) { it.copy(ready = true, error = null) }
             rewrite(token) { mergeGuest(it, account) }
             val envelope = remote.lists()
@@ -235,13 +237,8 @@ class StarRepository(
             lastSync = clock()
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
-            if (generation.get() == token) {
+            if (generation.get() == token && session.value.syncs(account)) {
                 failure.fence?.let { code -> runCatching { change(token, account) { it.blocked = code } } }
-                if (failure.unauthenticated) {
-                    authenticationPaused = true
-                    view(token) { it.copy(ready = false, items = emptyList()) }
-                    runCatching { change(token, account) { it.episodes = emptyMap(); it.snapshot = null } }
-                }
                 backoff.failed(failure)
                 view(token) { it.copy(error = it.error ?: "Couldn’t sync starred episodes. Your changes are saved on this device.".takeIf { _ -> it.pending }) }
             }

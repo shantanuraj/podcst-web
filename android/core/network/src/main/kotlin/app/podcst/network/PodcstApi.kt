@@ -64,10 +64,11 @@ class PodcstApi(
 
     val updateRequired: StateFlow<String?> = refused.asStateFlow()
 
-    val hasSession: Boolean get() = !cookies.read().isNullOrEmpty()
+    val hasSession: Boolean get() = credential() != null
     val cacheNamespace: String get() = baseUrl.toString()
 
     var deletionBlocked: () -> Boolean = { false }
+    var sessionEnded: () -> Unit = {}
 
     suspend fun top(locale: String, limit: Int): List<Podcast> =
         get<List<WirePodcast>>("api/top", "limit" to "$limit", "locale" to locale, session = false).map { it.domain() }
@@ -127,7 +128,8 @@ class PodcstApi(
     suspend fun refresh(podcastId: Long): FeedRefreshResponse =
         post<FeedRefreshResponse>("api/feed/refresh", body { put("podcastId", podcastId.toString()) }).also { require(it.podcastId.value == podcastId.toString()) }
 
-    suspend fun sessionUser(): User? = get<WireSession>("api/auth/session").user?.domain()
+    suspend fun sessionUser(): User? =
+        request("GET", url("api/auth/session"), null, true, WireSession.serializer(), ended = { it.user == null }).user?.domain()
 
     suspend fun sendCode(email: String) {
         post<WireSent>("api/auth/verify", body { put("email", email) })
@@ -176,13 +178,14 @@ class PodcstApi(
     }
 
     suspend fun signOut() {
-        val cookie = cookies.read()
+        val credential = credential()
         clearSession()
+        if (credential == null) return
         val request = Request.Builder().url(baseUrl.resolve("api/auth/logout")!!)
             .header("User-Agent", userAgent)
             .header("X-Podcst-Client", "native")
+            .header("Cookie", "session=$credential")
             .post(ByteArray(0).toRequestBody())
-            .apply { cookie?.let { header("Cookie", "session=$it") } }
             .build()
         runCatching { client.newCall(request).await().close() }
     }
@@ -193,7 +196,14 @@ class PodcstApi(
 
     fun clearSession() {
         revision.incrementAndGet()
-        cookies.clear()
+        synchronized(cookies) { cookies.clear() }
+    }
+
+    private fun credential(): String? = cookies.read()?.takeIf { it.isNotEmpty() }
+
+    private fun discard(credential: String) {
+        val held = synchronized(cookies) { (cookies.read() == credential).also { if (it) cookies.clear() } }
+        if (held) sessionEnded()
     }
 
     suspend fun subscriptions(): List<Podcast> = get<List<WirePodcast>>("api/subscriptions").map { it.full() }
@@ -275,16 +285,18 @@ class PodcstApi(
         session: Boolean,
         strategy: DeserializationStrategy<T>,
         uncached: Boolean = false,
+        ended: (T) -> Boolean = { false },
     ): T {
         check(!session || !deletionBlocked() || url.encodedPath.startsWith("/api/account/deletion") || url.encodedPath.startsWith("/api/auth/")) { "Account deletion is pending" }
         val token = revision.get()
         val asked = "$method ${url.encodedPath}"
+        val presented = if (session) credential() else null
         val request = Request.Builder().url(url)
             .header("Accept", "application/json")
             .header("User-Agent", userAgent)
             .header("X-Podcst-Client", "native")
             .method(method, body?.toString()?.toRequestBody(JSON))
-            .apply { if (session) cookies.read()?.let { header("Cookie", "session=$it") } }
+            .apply { presented?.let { header("Cookie", "session=$it") } }
             .apply { if (uncached) cacheControl(CacheControl.Builder().noCache().noStore().build()) }
             .build()
         return client.newCall(request).await().use { response ->
@@ -293,20 +305,23 @@ class PodcstApi(
             val text = response.body.string()
             val failure = if (!response.isSuccessful || response.code == 202) runCatching { json.decodeFromString<WireError>(text) }.getOrNull() else null
             if (failure?.code == UPDATE_REQUIRED) refused.value = asked
+            if (response.code == 401 || failure?.code == UNAUTHENTICATED) presented?.let(::discard)
             if (!response.isSuccessful || response.code == 202 && failure?.code == "content_pending") throw ApiException(response.code, failure?.message ?: response.message.ifEmpty { "HTTP ${response.code}" }, failure?.code, response.header("Retry-After")?.toLongOrNull(), failure?.freshness)
             refused.compareAndSet(asked, null)
-            try {
+            val answer = try {
                 json.decodeFromString(strategy, text.ifEmpty { "{}" })
             } catch (failure: IllegalArgumentException) {
                 throw ApiException(response.code, "Invalid API response", "invalid_response")
             }
+            if (ended(answer)) presented?.let(::discard)
+            answer
         }
     }
 
     private fun persistCookie(response: Response) {
         response.headers("Set-Cookie").firstNotNullOfOrNull { header ->
             header.substringBefore(';').takeIf { it.startsWith("session=") }?.removePrefix("session=")
-        }?.let(cookies::write)
+        }?.let { value -> synchronized(cookies) { cookies.write(value) } }
     }
 
 
@@ -321,6 +336,7 @@ class PodcstApi(
         val PRODUCTION = "https://www.podcst.app/".toHttpUrl()
         private val JSON = "application/json".toMediaType()
         private const val UPDATE_REQUIRED = "update_required"
+        private const val UNAUTHENTICATED = "unauthenticated"
         internal val json = Json {
             ignoreUnknownKeys = true
             explicitNulls = true

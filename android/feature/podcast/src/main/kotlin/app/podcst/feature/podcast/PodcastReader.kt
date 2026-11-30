@@ -55,9 +55,11 @@ internal class PodcastReader(
     private var resolved = false
     private var active: () -> Boolean = { false }
 
+    private data class Reading(val visible: Boolean, val restoring: Boolean, val account: String?, val signInRequired: Boolean)
+
     init {
         scope.launch {
-            combine(visible, session) { visible, session -> Triple(visible, session.loading, session.user?.id) }
+            combine(visible, session) { visible, session -> Reading(visible, session.loading, session.user?.id, session.signInRequired) }
                 .distinctUntilChanged().collect { (visible, restoring, account) ->
                     if (this@PodcastReader.account != account || restoring) {
                         this@PodcastReader.account = account
@@ -137,6 +139,10 @@ internal class PodcastReader(
                     if (paging.value.query == EpisodeQuery() && paging.value.episodes.isEmpty()) {
                         paging.value = paging.value.copy(episodes = found.episodes, total = found.episodeCount)
                     }
+                }
+                if (route.isPrivate && session.value.signInRequired) {
+                    load.value = LoadState.Loaded
+                    return@launch
                 }
                 val result = resolve(source.value)
                 check(token)

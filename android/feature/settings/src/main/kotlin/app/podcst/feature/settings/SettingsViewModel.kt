@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 
 data class SettingsState(
     val user: User? = null,
+    val signInRequired: Boolean = false,
     val appearance: Appearance = Appearance.System,
     val region: Region? = null,
     val audio: AudioOptions = AudioOptions(),
@@ -52,14 +53,14 @@ class SettingsViewModel(
     val events: Flow<SettingsEvent> = channel.receiveAsFlow()
 
     val state: StateFlow<SettingsState> = combine(
-        combine(session.session.map { it.user }, preferences.appearance, preferences.region, preferences.audio.map { it.defaults }) { user, appearance, region, audio ->
-            SettingsState(user, appearance, region, audio)
+        combine(session.session, preferences.appearance, preferences.region, preferences.audio.map { it.defaults }) { session, appearance, region, audio ->
+            SettingsState(session.user, session.signInRequired, appearance, region, audio)
         },
         library.subscribed.map { it.isNotEmpty() },
         account.account.map { it?.passkeys.orEmpty() },
         importing,
     ) { state, subscribed, passkeys, importing -> state.copy(subscribed = subscribed, passkeys = passkeys, importing = importing) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsState(user = session.user))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), session.session.value.let { SettingsState(it.user, it.signInRequired) })
 
     fun setAppearance(value: Appearance) {
         viewModelScope.launch { preferences.setAppearance(value) }

@@ -269,7 +269,6 @@ class ProgressRepository(
         catch (failure: Exception) {
             if (!active(owner, epoch) || durable.account(account).generation != syncGeneration) return SyncOutcome.Done
             durable.error(account, "Progress sync paused: ${failure.message}. Pending work retained.")
-            if (failure.unauthenticated) { scopes.suspendSync(); return SyncOutcome.Done }
             failure.fence?.let { code ->
                 durable.change(account) { it.copy(progressBlocked = code) }
                 durable.error(account, "Listening progress syncing is paused. Saved changes are retained.")

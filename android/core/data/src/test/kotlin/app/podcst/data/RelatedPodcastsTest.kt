@@ -28,7 +28,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class RelatedPodcastsTest {
     private val context = RuntimeEnvironment.getApplication()
-    private var scopes = Scopes(context, null)
+    private val session = sessionOf(null)
+    private var scopes = Scopes(context, session)
     private val podcast = Podcast(id = 1, feed = "https://example.test/daily.xml", title = "The Daily")
     private val response = """[{"id":"42","feed":"https://example.test/related.xml","title":"Related show"}]"""
 
@@ -48,7 +49,7 @@ class RelatedPodcastsTest {
         assertEquals("/api/feed/related", server.calls.single().path)
         assertEquals("id=1&locale=${Region.DEFAULT.code}", server.calls.single().query)
         scopes.close()
-        scopes = Scopes(context, null)
+        scopes = Scopes(context, session)
         val restored = CatalogRepository(server.api, scopes)
         assertEquals(result, restored.cachedRelated(podcast, Region.DEFAULT))
         assertEquals(result, restored.related(podcast, Region.DEFAULT))
@@ -77,7 +78,7 @@ class RelatedPodcastsTest {
         scopes.switch("listener")
         try {
             assertTrue(runCatching { catalog.cachedRelated(podcast, region) }.exceptionOrNull() is CancellationException)
-            scopes.resumeSync("listener")
+            session.verify("listener")
             assertNull(catalog.cachedRelated(podcast, region))
             assertEquals(saved, catalog.related(podcast, region))
             assertEquals(2, server.calls.size)
@@ -217,7 +218,7 @@ class RelatedPodcastsTest {
         val catalog = CatalogRepository(server.api, scopes)
         val pending = async { runCatching { catalog.related(podcast, Region.DEFAULT) } }
         arrived.await()
-        scopes.suspendSync()
+        session.suspend()
         release.complete(Unit)
         assertTrue(pending.await().exceptionOrNull() is CancellationException)
         assertNull(scopes.database.podcasts().byId(42))

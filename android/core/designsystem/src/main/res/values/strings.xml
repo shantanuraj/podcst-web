@@ -24,4 +24,6 @@
     <string name="today">Today</string>
     <string name="yesterday">Yesterday</string>
     <string name="date_unavailable">Date unavailable</string>
+    <string name="sign_in_again">Sign in again</string>
+    <string name="signed_out_detail">%1$s was signed out. Downloads and changes stay on this device.</string>
 </resources>

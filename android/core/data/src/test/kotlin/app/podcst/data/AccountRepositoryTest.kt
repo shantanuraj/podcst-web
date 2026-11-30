@@ -5,6 +5,7 @@ import app.podcst.model.AudioOptions
 import app.podcst.model.AudioSettings
 import app.podcst.network.testing.Call
 import app.podcst.network.testing.FakeServer
+import app.podcst.network.testing.MemoryCookies
 import app.podcst.network.testing.Reply
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -41,7 +42,7 @@ class AccountRepositoryTest {
     }
 
     private suspend fun TestScope.signedIn(account: () -> String, route: (Call) -> Reply = { Reply() }): Pair<AccountRepository, FakeServer> {
-        val server = FakeServer { call ->
+        val server = FakeServer(MemoryCookies("token")) { call ->
             when (call.path) {
                 "/api/auth/session" -> Reply(FakeServer.USER)
                 "/api/account" -> Reply(account())
@@ -91,7 +92,7 @@ class AccountRepositoryTest {
         val understood = ACCOUNT.replace("PREFERENCES", """{"speed":1.25,"volumeBoost":false,"trimSilence":true}""")
         val later = File(System.getProperty("podcst.contracts"), "fixtures/future/account.json").readText()
         var saved = understood
-        val server = FakeServer { call ->
+        val server = FakeServer(MemoryCookies("token")) { call ->
             when (call.path) {
                 "/api/auth/session" -> Reply(FakeServer.USER)
                 "/api/account" -> Reply(saved)
@@ -137,6 +138,31 @@ class AccountRepositoryTest {
         assertTrue(removed.get())
         assertEquals(2, server.calls.count { it.path == "/api/auth/session" })
         assertEquals(listOf("pk-mac"), repository.account.first { it?.passkeys?.size == 1 }!!.passkeys.map { it.id })
+    }
+
+    @Test
+    fun anEndedSessionAsksNothingOfTheAccountRoutesUntilTheNextSignIn() = runTest {
+        var live = true
+        val server = FakeServer(MemoryCookies("token")) { call ->
+            when (call.path) {
+                "/api/auth/email-login" -> { live = true; Reply("""{"verified":true}""", cookie = "fresh") }
+                "/api/auth/session" -> Reply(if (live) FakeServer.USER else """{"user":null}""")
+                "/api/account" -> Reply(ACCOUNT.replace("PREFERENCES", """{"speed":0.75,"volumeBoost":false,"trimSilence":false}"""))
+                else -> Reply(call.body)
+            }
+        }
+        val session = SessionRepository(application, server.api)
+        val repository = AccountRepository(server.api, session, preferences)
+        repository.start(backgroundScope + UnconfinedTestDispatcher(testScheduler))
+        session.restore()
+        val details = repository.account.first { it != null }
+        live = false
+        session.restore()
+        assertTrue(session.session.value.signInRequired)
+        assertEquals(details, repository.account.value)
+        assertTrue(session.signIn("you@podcst.app", "123456"))
+        server.awaitCall { it.path == "/api/account" && it.credential == "fresh" }
+        assertEquals(listOf("token", "fresh"), server.calls.filter { it.path.startsWith("/api/account") }.map { it.credential })
     }
 
     private companion object {

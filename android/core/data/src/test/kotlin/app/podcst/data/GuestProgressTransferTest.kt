@@ -38,7 +38,8 @@ class GuestProgressTransferTest {
         try { output.write(bytes); output.fd.sync(); target.finishWrite(output) }
         catch (failure: Exception) { target.failWrite(output); throw failure }
     }
-    private var scopes = Scopes(context, null, store())
+    private val session = sessionOf(null)
+    private var scopes = Scopes(context, session, store())
     private val server = FakeServer { throw IOException("offline") }
     private var scheduled = 0
     private val scheduler = object : WorkScheduler {
@@ -58,12 +59,13 @@ class GuestProgressTransferTest {
         repository.record(guest, position.seconds, completed)
         scopes.switch("a")
         assertTrue(repository.guestProgress.first().isEmpty())
-        scopes.resumeSync("a")
+        session.verify("a")
         return repository.guestProgress.first().single { it.episode.id == guest.id }
     }
     private fun restart(account: String) {
         scopes.close()
-        scopes = Scopes(context, account, store()).also { it.resumeSync(account) }
+        session.verify(account)
+        scopes = Scopes(context, session, store())
         repository = ProgressRepository(server.api, scopes, scheduler) { 1000 }
     }
     private fun denyCleanup() {
@@ -137,13 +139,13 @@ class GuestProgressTransferTest {
         val selected = select()
         denyCleanup()
         repository.transferGuestProgress(selected)
-        scopes.switch(null); scopes.resumeSync(null)
+        scopes.switch(null); session.verify(null)
         repository.record(guest, 94.seconds, false)
         val newer = scopes.database.progress().get(guest.identity.value)!!
         assertEquals(selected.source.positionMs, newer.positionMs)
         assertEquals(selected.source.updatedAt, newer.updatedAt)
         assertNotEquals(selected.sourceToken, newer.sourceToken)
-        scopes.switch("a"); scopes.resumeSync("a")
+        scopes.switch("a"); session.verify("a")
         allowCleanup()
         repository.cleanupGuestProgress()
         assertEquals(newer, scopes.guestDatabase.progress().get(guest.identity.value))
@@ -170,7 +172,7 @@ class GuestProgressTransferTest {
         }
         entered.await()
         val transfer = async(start = CoroutineStart.UNDISPATCHED) { runCatching { repository.transferGuestProgress(selected) } }
-        scopes.switch("b"); scopes.resumeSync("b")
+        scopes.switch("b"); session.verify("b")
         release.complete(Unit)
         holding.await()
         assertTrue(transfer.await().isFailure)
@@ -178,7 +180,7 @@ class GuestProgressTransferTest {
         assertTrue(scopes.durable.account("b").progressQueued.isEmpty())
         assertEquals(selected.sourceToken, scopes.guestDatabase.progress().get(guest.identity.value)?.sourceToken)
         assertTrue(runCatching { repository.transferGuestProgress(selected) }.isFailure)
-        scopes.switch("a"); scopes.resumeSync("a")
+        scopes.switch("a"); session.verify("a")
         assertTrue(runCatching { repository.transferGuestProgress(selected) }.isFailure)
         repository.transferGuestProgress(repository.guestProgress.first().single())
         assertEquals(1, scopes.durable.account("a").progressQueued.size)
@@ -189,7 +191,7 @@ class GuestProgressTransferTest {
         val selected = select()
         denyCleanup()
         repository.transferGuestProgress(selected)
-        scopes.switch("b"); scopes.resumeSync("b")
+        scopes.switch("b"); session.verify("b")
         allowCleanup()
         assertTrue(repository.guestProgress.first().isEmpty())
         repository.cleanupGuestProgress()
@@ -206,7 +208,7 @@ class GuestProgressTransferTest {
         val selected = select()
         denyCleanup()
         repository.transferGuestProgress(selected)
-        scopes.switch("b"); scopes.resumeSync("b")
+        scopes.switch("b"); session.verify("b")
         assertTrue(runCatching { scopes.erase("a") }.isFailure)
         assertEquals(selected.source, scopes.durable.account("a").guestProgressTransfers[selected.sourceToken])
         allowCleanup()
@@ -222,14 +224,14 @@ class GuestProgressTransferTest {
     @Test fun signedInProgressIsNeverAnImportSourceAndUnresolvedGuestIdsStayLocal() = runTest {
         val unresolved = guest.copy(id = null, guid = "unresolved")
         repository.record(unresolved, 100.seconds, false)
-        scopes.switch("a"); scopes.resumeSync("a")
+        scopes.switch("a"); session.verify("a")
         repository.record(episode(9), 19.seconds, false)
         val choices = repository.guestProgress.first()
         assertEquals(listOf(unresolved.identity), choices.map { it.episode.identity })
         assertFalse(choices.single().canTransfer)
         assertTrue(runCatching { repository.transferGuestProgress(choices.single()) }.isFailure)
         assertTrue(scopes.durable.account("a").guestProgressTransfers.isEmpty())
-        scopes.suspendSync()
+        session.suspend()
         assertTrue(repository.guestProgress.first().isEmpty())
         assertNotNull(scopes.guestDatabase.progress().get(unresolved.identity.value))
     }

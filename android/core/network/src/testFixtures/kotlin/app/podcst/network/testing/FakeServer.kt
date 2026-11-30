@@ -18,21 +18,22 @@ import kotlinx.coroutines.withTimeout
 
 data class Reply(val body: String = "{}", val code: Int = 200, val cookie: String? = null, val retryAfter: Long? = null)
 
-data class Call(val path: String, val body: String, val query: String? = null, val method: String = "GET")
+data class Call(val path: String, val body: String, val query: String? = null, val method: String = "GET", val credential: String? = null)
 
-class FakeServer(private val route: (Call) -> Reply) {
+class MemoryCookies(@Volatile private var value: String? = null) : SessionCookieStore {
+    override fun read() = value
+    override fun write(value: String) { this.value = value }
+    override fun clear() { value = null }
+}
+
+class FakeServer(val cookies: SessionCookieStore, private val route: (Call) -> Reply) {
+    constructor(route: (Call) -> Reply) : this(MemoryCookies(), route)
+
     val calls = CopyOnWriteArrayList<Call>()
-
-    private val cookies = object : SessionCookieStore {
-        @Volatile private var value: String? = null
-        override fun read() = value
-        override fun write(value: String) { this.value = value }
-        override fun clear() { value = null }
-    }
 
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
-        val call = Call(request.url.encodedPath, request.body?.let { body -> Buffer().also(body::writeTo).readUtf8() }.orEmpty(), request.url.query, request.method)
+        val call = Call(request.url.encodedPath, request.body?.let { body -> Buffer().also(body::writeTo).readUtf8() }.orEmpty(), request.url.query, request.method, request.header("Cookie")?.removePrefix("session="))
         calls += call
         val reply = route(call)
         Response.Builder()

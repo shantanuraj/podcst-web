@@ -7,6 +7,7 @@ import app.podcst.model.ListAvailability
 import app.podcst.model.ListBatch
 import app.podcst.model.ListChange
 import app.podcst.model.ListChangeResult
+import app.podcst.network.testing.MemoryCookies
 
 import java.io.File
 import kotlinx.coroutines.test.runTest
@@ -37,7 +38,7 @@ class ApiContractTest {
     fun passkeyFlowsAreForwardedAndAccountChangesCancelSubmission() = runTest {
         val server = MockWebServer().apply { start() }
         try {
-            val api = PodcstApi(client, MemoryCookies().apply { write("token") }, USER_AGENT, server.url("/"))
+            val api = PodcstApi(client, MemoryCookies("token"), USER_AGENT, server.url("/"))
             server.enqueue(MockResponse.Builder().code(200).body(File(fixtures, "auth-register.options.json").readText()).build())
             val challenge = api.passkeyRegistration()
             assertTrue(challenge.flowId.isNotBlank())
@@ -101,7 +102,7 @@ class ApiContractTest {
             return
         }
         val server = MockWebServer().apply { start() }
-        api = PodcstApi(client, MemoryCookies().apply { write("token") }, USER_AGENT, server.url("/"))
+        api = PodcstApi(client, MemoryCookies("token"), USER_AGENT, server.url("/"))
         server.enqueue(MockResponse.Builder().code(status).body(body).addHeader("Content-Type", "application/json").build())
         server.enqueue(MockResponse.Builder().code(200).body(File(fixtures, "auth-session.user.json").readText()).build())
         val failure = runCatching { call(endpoint, type, body) }.exceptionOrNull()
@@ -185,10 +186,3 @@ class ApiContractTest {
 }
 
 internal val USER_AGENT = PlaybackRules.userAgent("1.0", 1)
-
-class MemoryCookies : SessionCookieStore {
-    private var value: String? = null
-    override fun read() = value
-    override fun write(value: String) { this.value = value }
-    override fun clear() { value = null }
-}

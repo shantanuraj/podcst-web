@@ -14,8 +14,6 @@ internal val Throwable.fence: String? get() = when (this) {
     else -> null
 }
 
-internal val Throwable.unauthenticated: Boolean get() = this is ApiException && (status == 401 || code == "unauthenticated")
-
 internal class Backoff(private val clock: () -> Long) {
     private var failures = 0
     private var backedOff = 0L

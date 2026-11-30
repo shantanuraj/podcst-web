@@ -5,10 +5,13 @@ import androidx.media3.test.utils.FakePlayer
 import app.podcst.data.Preferences
 import app.podcst.data.ProgressRepository
 import app.podcst.data.Scopes
+import app.podcst.data.SessionState
+import app.podcst.data.Standing
 import app.podcst.data.WorkScheduler
 import app.podcst.database.PlayerEntity
 import app.podcst.database.PodcstDatabase
 import app.podcst.database.entity
+import app.podcst.model.User
 import app.podcst.network.testing.Call
 import app.podcst.network.testing.FakeServer
 import app.podcst.network.testing.PlaybackFixtures.episode
@@ -19,6 +22,7 @@ import app.podcst.playback.audio.AudioStages
 import app.podcst.playback.audio.SourceTimeline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.TestScope
@@ -26,7 +30,7 @@ import org.robolectric.RuntimeEnvironment
 
 internal class PlaybackHarness {
     private val application = RuntimeEnvironment.getApplication()
-    val scopes = Scopes(application, "owner").also { it.resumeSync("owner") }
+    val scopes = Scopes(application, MutableStateFlow(SessionState(User("owner", "owner@podcst.test"), Standing.Verified, loading = false)))
     val phone = episode(1)
     val web = episode(2)
     val queued = episode(3)

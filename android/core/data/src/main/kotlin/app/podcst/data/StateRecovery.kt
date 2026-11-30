@@ -56,6 +56,7 @@ class StateRecovery(private val api: PodcstApi, private val scopes: Scopes) {
         val epoch = scopes.epoch
         val expected = durable.account(account)
         if (expected.generation == null || expected.progressBlocked == null && expected.followBlocked == null) return null
+        scopes.withVerifiedAccount(owner, epoch) { }
         val snapshots = snapshots(expected, episodeIds)
         return scopes.withVerifiedAccount(owner, epoch) {
             check(durable.account(account) == expected) { "Saved changes changed. Review the synced version again." }
@@ -68,6 +69,7 @@ class StateRecovery(private val api: PodcstApi, private val scopes: Scopes) {
 
     suspend fun useSyncedVersion(choice: SyncedVersion, checkCurrent: () -> Unit = {}): Map<Long, Int> {
         val account = checkNotNull(choice.owner.accountId)
+        scopes.withVerifiedAccount(choice.owner, choice.epoch) { }
         val snapshots = snapshots(choice.expected, choice.episodeIds)
         return scopes.withVerifiedAccount(choice.owner, choice.epoch) {
             checkCurrent()

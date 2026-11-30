@@ -28,7 +28,8 @@ import kotlin.time.Duration.Companion.seconds
 @Config(sdk = [35])
 class ProgressRepositoryTest {
     private val application = RuntimeEnvironment.getApplication()
-    private val scopes = Scopes(application, "owner").also { it.resumeSync("owner") }
+    private val session = sessionOf("owner")
+    private val scopes = Scopes(application, session)
     private val scheduler = object : WorkScheduler { override fun syncProgress() = Unit; override fun refreshFeeds() = Unit }
     private val phone = episode(1)
     private val web = episode(2)
@@ -131,8 +132,8 @@ class ProgressRepositoryTest {
         assertNull(scopes.durable.account("owner").progressQueued.single().completed)
         assertTrue(scopes.database.progress().get(phone.identity.value)!!.completed)
         assertTrue(repository.progress.first().getValue(phone.identity.value).completed)
-        scopes.switch("other"); scopes.resumeSync("other")
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("other"); session.verify("other")
+        scopes.switch("owner"); session.verify("owner")
         assertTrue(repository.progress.first().getValue(phone.identity.value).completed)
         assertNull(scopes.durable.account("owner").progressQueued.single().completed)
     }
@@ -140,7 +141,7 @@ class ProgressRepositoryTest {
     @Test fun verificationSuspensionRetainsCheckpointsUntilTheSameAccountResumes() = runTest {
         val server = server()
         val repository = repository(server)
-        scopes.suspendSync()
+        session.suspend()
         repository.record(phone, 42.seconds, false)
         val checkpoint = StateProgressChange(StateID("1"), 42, null)
         assertEquals(42000L, scopes.database.progress().get(phone.identity.value)?.positionMs)
@@ -148,7 +149,7 @@ class ProgressRepositoryTest {
         assertEquals(SyncOutcome.Done, repository.sync())
         assertTrue(server.calls.isEmpty())
         assertEquals(listOf(checkpoint), scopes.durable.account("owner").progressQueued)
-        scopes.resumeSync("owner")
+        session.verify("owner")
         assertEquals(SyncOutcome.Done, repository.sync())
         val uploaded = Json.decodeFromString<StateBatch<StateProgressChange>>(server.calls.single { it.body.isNotEmpty() }.body)
         assertEquals("owner", uploaded.accountId)
@@ -194,9 +195,9 @@ class ProgressRepositoryTest {
         repository.record(phone, 9.seconds, false)
         assertEquals(SyncOutcome.Retry, repository.sync())
         val frozen = scopes.durable.account("owner").progressFlight
-        scopes.switch("other"); scopes.resumeSync("other")
+        scopes.switch("other"); session.verify("other")
         assertFalse(scopes.durable.status.value.pending)
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         repository = repository(server)
         offline = false
         assertEquals(SyncOutcome.Done, repository.sync())
@@ -234,20 +235,14 @@ class ProgressRepositoryTest {
         assertEquals(9.seconds, repository.progress.first().getValue(phone.identity.value).position)
     }
 
-    @Test fun expiredAuthenticationPausesAndProtocolConflictsBlockWithoutResetting() = runTest {
+    @Test fun protocolConflictsBlockWithoutResetting() = runTest {
         val remote = StateFixtures { progress(web, 12.0) }
-        var refusal = Reply("""{"code":"unauthenticated","message":"expired"}""", 401)
-        val server = FakeServer { if (it.body.isNotEmpty()) refusal else remote.route(it) }
+        val server = FakeServer { if (it.body.isNotEmpty()) Reply("""{"code":"sequence_conflict","message":"State stream is blocked"}""", 409) else remote.route(it) }
         val repository = repository(server)
         repository.record(phone, 9.seconds, false)
         repository.sync()
-        assertFalse(scopes.verified)
-        val flight = scopes.durable.account("owner").progressFlight
-        scopes.resumeSync("owner")
-        refusal = Reply("""{"code":"sequence_conflict","message":"State stream is blocked"}""", 409)
-        repository.sync()
         assertEquals("sequence_conflict", scopes.durable.account("owner").progressBlocked)
-        assertEquals(flight, scopes.durable.account("owner").progressFlight)
+        assertNotNull(scopes.durable.account("owner").progressFlight)
         val count = server.calls.size
         repository.sync()
         assertEquals(count + 1, server.calls.size)
@@ -386,7 +381,7 @@ class ProgressRepositoryTest {
         val repository = repository(server)
         val reading = async { repository.restoreLatest() }
         arrived.await()
-        scopes.switch("other"); scopes.resumeSync("other")
+        scopes.switch("other"); session.verify("other")
         release.complete(Unit)
         assertNull(reading.await())
         assertNull(scopes.database.progress().get(web.identity.value))

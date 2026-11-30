@@ -5,6 +5,7 @@ import app.podcst.network.testing.FakeServer
 import app.podcst.network.testing.Reply
 
 import app.podcst.data.SessionRepository
+import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -69,6 +70,20 @@ class SignInViewModelTest {
         runCurrent()
         assertEquals("123456", model.state.value.code)
         assertTrue(model.state.value.canSubmit)
+    }
+
+    @Test
+    fun signInRequiredStartsWithTheRememberedEmailExactlyAsStored() = runTest {
+        val application = RuntimeEnvironment.getApplication()
+        File(application.noBackupFilesDir, "session.json").writeText("""{"id":"u1","email":"You+Podcasts@Podcst.app"}""")
+        val (model, server) = viewModel { Reply("""{"sent":true}""") }
+        assertEquals("You+Podcasts@Podcst.app", model.state.value.email)
+        model.submit()
+        model.state.first { it.codeSent && !it.working }
+        assertTrue(server.calls.single().body.contains("\"You+Podcasts@Podcst.app\""))
+
+        File(application.noBackupFilesDir, "session.json").delete()
+        assertEquals("", viewModel { Reply() }.first.state.value.email)
     }
 
     @Test

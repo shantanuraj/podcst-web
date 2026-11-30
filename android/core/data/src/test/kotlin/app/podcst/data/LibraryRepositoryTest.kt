@@ -27,7 +27,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class LibraryRepositoryTest {
     private val context = RuntimeEnvironment.getApplication()
-    private val scopes = Scopes(context, null)
+    private val session = sessionOf(null)
+    private val scopes = Scopes(context, session)
     private val generation = "17adbd84-d0e4-4e2d-ad9f-b084efee3211"
     private val guest = Podcast(id = 9007199254740993, feed = "https://guest.test/rss", title = "Guest")
     private val json = Json { encodeDefaults = true }
@@ -37,7 +38,7 @@ class LibraryRepositoryTest {
 
     @Test fun automaticGuestUnionAndOfflineUnfollowSurviveAccountRoundTripWithoutUploadingCachedShows() = runTest {
         scopes.durable.guestFollow(guest, true)
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         val cached = Podcast(id = 2, feed = "https://cache.test/rss", title = "Not intent")
         scopes.database.podcasts().upsert(listOf(cached.entity(null, false)))
         scopes.database.subscriptions().insert(SubscriptionEntity(cached.feed, 1))
@@ -64,17 +65,17 @@ class LibraryRepositoryTest {
         library.toggle(guest, subscribed = true)
         assertFalse(scopes.durable.account("owner").followed().contains(guest.id))
         assertTrue(scopes.durable.status.value.pending)
-        scopes.switch("other"); scopes.resumeSync("other")
+        scopes.switch("other"); session.verify("other")
         assertFalse(scopes.durable.status.value.pending)
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         assertTrue(scopes.durable.status.value.pending)
-        scopes.switch(null); scopes.resumeSync(null)
+        scopes.switch(null); session.verify(null)
         library(FakeServer { Reply("[]") }).refresh()
         assertTrue(scopes.database.podcasts().subscribed().isEmpty())
     }
 
     @Test fun failedMembershipReadIsNotEmptyTruthAndUnavailableRowsNeverExposeCachedMetadata() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         scopes.database.podcasts().upsert(listOf(guest.entity(null, false)))
         scopes.database.subscriptions().insert(SubscriptionEntity(guest.feed, 1))
         scopes.durable.installFollows("owner", StateSnapshot(1, "owner", generation, StateRevision("1"), listOf(StateFollowItem(StateID(guest.id.toString()), StateID("1"), null, StateAvailability.available))))
@@ -88,7 +89,7 @@ class LibraryRepositoryTest {
     }
 
     @Test fun successfulSubscriptionRetryClearsTimeoutAfterBackoff() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         for (failedQuery in listOf("view=membership", null)) {
             var now = 0L
             var failing = true
@@ -116,7 +117,7 @@ class LibraryRepositoryTest {
     }
 
     @Test fun blockedIdleFollowsRecoverFromMembershipWithoutSendingCachedState() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         val stale = "17adbd84-d0e4-4e2d-ad9f-b084efee3212"
         scopes.durable.installFollows("owner", StateSnapshot<StateFollowItem>(1, "owner", stale, StateRevision("25"), emptyList()))
         scopes.durable.change("owner") { it.copy(followBlocked = RECOVERY_REQUIRED) }
@@ -134,7 +135,7 @@ class LibraryRepositoryTest {
     }
 
     @Test fun followRefusalsAreRetriedUnlessTheServerFencesTheStream() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         var now = 0L
         var refusal: Reply? = null
         var revision = 0L
@@ -192,7 +193,7 @@ class LibraryRepositoryTest {
 
     @Test fun aResolutionStatusThisBuildDoesNotKnowNeverBecomesAFollow() = runTest {
         val account = "3f9a6c2e8b1d4f7a0c5e9b2d6a8f1c3e7b4d0a92"
-        scopes.switch(account); scopes.resumeSync(account)
+        scopes.switch(account); session.verify(account)
         val now = 1_000L
         val feeds = listOf("https://resolved.test/rss", "https://later.test/rss", "https://retry.test/rss")
         val server = FakeServer { call ->
@@ -208,7 +209,7 @@ class LibraryRepositoryTest {
     }
 
     @Test fun delayedImportResolutionCannotEnqueueOldIdentityAfterRecovery() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         val arrived = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val feed = "https://pending.test/rss"
@@ -255,7 +256,7 @@ class LibraryRepositoryTest {
         assertEquals(listOf(good), scopes.durable.guestFollows().map { it.feed })
         assertEquals(listOf(good), scopes.database.podcasts().subscribed().map { it.feed })
         scopes.close()
-        val restarted = Scopes(context, null)
+        val restarted = Scopes(context, sessionOf(null))
         try {
             val retry = FakeServer { call ->
                 val feed = call.query!!.substringAfter("url=")
@@ -279,7 +280,7 @@ class LibraryRepositoryTest {
         }
         val importing = async { library(server).import(feeds) }
         arrived.await()
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         release.complete(Unit)
         assertEquals(ImportResult(0, 2), importing.await())
         assertEquals(feeds, scopes.durable.guestImportFeeds())
@@ -289,11 +290,11 @@ class LibraryRepositoryTest {
     }
 
     @Test fun retiredDocumentIntakeCannotStageFeedsInANewerAccount() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         val server = FakeServer { error("Retired input must not make requests") }
         val library = library(server)
         val current = library.importScope()
-        scopes.switch("other"); scopes.resumeSync("other")
+        scopes.switch("other"); session.verify("other")
         assertTrue(runCatching { library.import(listOf("https://example.invalid/retired"), current) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
         assertTrue(scopes.durable.account("owner").importFeeds.isEmpty())
         assertTrue(scopes.durable.account("other").importFeeds.isEmpty())
@@ -301,7 +302,7 @@ class LibraryRepositoryTest {
     }
 
     @Test fun offlineBootstrapAndUnverifiedAccountRetainSelectedImportsWithoutCreatingFollows() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         val first = "https://example.invalid/offline"
         val server = FakeServer { throw IOException("offline") }
         val library = library(server)
@@ -309,7 +310,7 @@ class LibraryRepositoryTest {
         assertEquals(listOf(first), scopes.durable.account("owner").importFeeds)
         assertTrue(scopes.durable.account("owner").followQueued.isEmpty())
         val requests = server.calls.size
-        scopes.suspendSync()
+        session.suspend()
         val second = "https://example.invalid/unverified"
         assertTrue(runCatching { library.import(listOf(second)) }.isFailure)
         assertEquals(requests, server.calls.size)
@@ -318,7 +319,7 @@ class LibraryRepositoryTest {
     }
 
     @Test fun retryableImportWaitsAcrossRestartAndRetainsOtherPendingWork() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         var now = System.currentTimeMillis()
         val feed = "https://retry.test/rss"
         val server = FakeServer { call ->
@@ -328,9 +329,8 @@ class LibraryRepositoryTest {
         val library = LibraryRepository(server.api, scopes, CatalogRepository(server.api, scopes), clock = { now })
         assertEquals(ImportResult(0, 1), library.import(listOf(feed)))
         scopes.close()
-        val restarted = Scopes(context, "owner")
+        val restarted = Scopes(context, sessionOf("owner"))
         try {
-            restarted.resumeSync("owner")
             val retry = LibraryRepository(server.api, restarted, CatalogRepository(server.api, restarted), clock = { now })
             assertEquals(ImportResult(0, 1), retry.retryImports())
             assertEquals(1, server.calls.count { it.path.endsWith("resolve") })
@@ -342,7 +342,7 @@ class LibraryRepositoryTest {
     }
 
     @Test fun opmlResolutionQueuesOnlySuccessfulIdsAndRetainsFailuresForRetry() = runTest {
-        scopes.switch("owner"); scopes.resumeSync("owner")
+        scopes.switch("owner"); session.verify("owner")
         val server = FakeServer { call ->
             if (call.path.endsWith("resolve")) Reply(json.encodeToString(FollowResolution(1, "owner", generation, listOf(FeedResolutionItem(0, StateID("9007199254740993"), FeedResolutionItem.Status.resolved, null), FeedResolutionItem(1, null, FeedResolutionItem.Status.unavailable, null)))))
             else Reply(json.encodeToString(StateSnapshot<StateFollowItem>(1, "owner", generation, StateRevision("0"), emptyList())))

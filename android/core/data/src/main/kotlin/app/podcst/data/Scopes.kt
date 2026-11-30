@@ -6,9 +6,12 @@ import app.podcst.database.domain
 import java.security.MessageDigest
 import java.io.File
 import androidx.room.withTransaction
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 class Scope internal constructor(val accountId: String?, val database: PodcstDatabase) {
     val key: String = key(accountId)
@@ -22,24 +25,24 @@ class Scope internal constructor(val accountId: String?, val database: PodcstDat
 
 class Scopes(
     private val context: Context,
-    accountId: String?,
+    private val session: StateFlow<SessionState>,
     val durable: DurableState = DurableState(File(context.noBackupFilesDir, "durable-state.json")),
 ) {
     private val guest = lazy { PodcstDatabase.open(context, Scope.key(null)) }
     internal val guestDatabase: PodcstDatabase get() = guest.value
     var retainedMediaIdentities: () -> Set<String> = { emptySet() }
-    private val verifiedState = MutableStateFlow(false)
-    val verification: StateFlow<Boolean> = verifiedState.asStateFlow()
-    val verified: Boolean get() = verifiedState.value
-    private val authenticationEpoch = java.util.concurrent.atomic.AtomicLong()
-    val epoch: Long get() = authenticationEpoch.get()
-    private val state = MutableStateFlow(open(accountId))
+    private val state = MutableStateFlow(open(session.value.user?.id))
     val current: StateFlow<Scope> = state.asStateFlow()
     val database: PodcstDatabase get() = state.value.database
+    val verified: Boolean get() = session.value.syncs(state.value.accountId)
+    val reading: Boolean get() = session.value.reads(state.value.accountId)
+    val epoch: Long get() = session.value.epoch
+    val verification: Flow<Boolean> = combine(state, session) { owner, session -> session.syncs(owner.accountId) }.distinctUntilChanged()
+    val readability: Flow<Boolean> = combine(state, session) { owner, session -> session.reads(owner.accountId) }.distinctUntilChanged()
 
-    @Synchronized fun suspendSync() { verifiedState.value = false; authenticationEpoch.incrementAndGet(); durable.activate(null) }
-    @Synchronized fun resumeSync(accountId: String?) { if (accountId == current.value.accountId) { verifiedState.value = true; durable.activate(accountId) } }
-    @Synchronized internal fun <T> withVerifiedAccount(owner: Scope, epoch: Long, block: () -> T): T {
+    init { durable.activate(state.value.accountId) }
+
+    internal fun <T> withVerifiedAccount(owner: Scope, epoch: Long, block: () -> T): T {
         check(current.value === owner && owner.accountId != null && verified && this.epoch == epoch) { "Account verification changed; select the guest position again" }
         return block()
     }
@@ -60,7 +63,6 @@ class Scopes(
     suspend fun switch(accountId: String?) {
         val previous = state.value
         if (previous.accountId == accountId) return
-        suspendSync()
         if (previous.accountId == null) durable.importGuestSource(previous.database.podcasts().subscribed().map { it.domain() })
         val next = open(accountId)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { next.database.openHelper.writableDatabase }
@@ -77,6 +79,7 @@ class Scopes(
             db.execSQL("DELETE FROM podcasts WHERE feed NOT IN (SELECT feed FROM episodes) AND id IS NOT NULL")
         }
         state.value = next
+        durable.activate(accountId)
         if (previous.accountId != null) previous.database.close()
     }
 

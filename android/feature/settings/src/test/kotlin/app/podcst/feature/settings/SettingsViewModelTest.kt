@@ -12,6 +12,7 @@ import app.podcst.data.LibraryRepository
 import app.podcst.data.Preferences
 import app.podcst.data.Scopes
 import app.podcst.data.SessionRepository
+import app.podcst.data.SessionState
 import app.podcst.model.AudioEffects
 import app.podcst.model.AudioOptions
 import app.podcst.model.AudioSettings
@@ -19,6 +20,7 @@ import app.podcst.model.ImportResult
 import app.podcst.model.Region
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -43,7 +45,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class SettingsViewModelTest {
     private val application = RuntimeEnvironment.getApplication()
-    private val scopes = Scopes(application, null)
+    private val scopes = Scopes(application, MutableStateFlow(SessionState()))
     private val preferences = Preferences(application)
 
     @Before
@@ -101,6 +103,33 @@ class SettingsViewModelTest {
             model.addPasskey { error("unreachable") }
             assertEquals(SettingsEvent.Failed("Sign in first"), awaitItem())
         }
+    }
+
+    @Test
+    fun anEndedSessionShowsTheAccountAsRequiringSignInAndSignOutStillLeaves() = runTest {
+        var live = true
+        val (model, session, server) = viewModel { call ->
+            when (call.path) {
+                "/api/auth/email-login" -> Reply("""{"verified":true}""", cookie = "token")
+                "/api/auth/session" -> Reply(if (live) """{"user":{"id":"u1","email":"you@podcst.app"}}""" else """{"user":null}""")
+                else -> Reply("[]")
+            }
+        }
+        assertTrue(session.signIn("you@podcst.app", "123456"))
+        assertFalse(model.state.first { it.user != null }.signInRequired)
+        live = false
+        session.restore()
+        val ended = model.state.first { it.signInRequired }
+        assertEquals("you@podcst.app", ended.user?.email)
+
+        val asked = server.calls.size
+        model.events.test {
+            model.signOut()
+            assertEquals(SettingsEvent.SignedOut, awaitItem())
+        }
+        assertNull(model.state.first { it.user == null }.user)
+        assertFalse(model.state.value.signInRequired)
+        assertEquals(asked, server.calls.size)
     }
 
     @Test

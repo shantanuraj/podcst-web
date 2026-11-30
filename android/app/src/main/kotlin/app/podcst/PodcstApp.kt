@@ -59,6 +59,7 @@ import app.podcst.designsystem.Format
 import app.podcst.designsystem.LocalToaster
 import app.podcst.designsystem.Podcst
 import app.podcst.designsystem.PodcstIcons
+import app.podcst.designsystem.R as DesignR
 import app.podcst.designsystem.ToastAction
 import app.podcst.designsystem.ToastHost
 import app.podcst.designsystem.ToastMessage
@@ -109,6 +110,9 @@ private fun Shell(graph: AppGraph) {
     val playerState by player.state.collectAsStateWithLifecycle()
     val durableStatus by graph.scopes.durable.status.collectAsStateWithLifecycle()
     val updateRequired by graph.api.updateRequired.collectAsStateWithLifecycle()
+    val session by graph.session.session.collectAsStateWithLifecycle()
+    val deletions by graph.deletion.records.collectAsStateWithLifecycle()
+    val deleting = remember(session.user, deletions) { session.user?.let { graph.deletion.blocked(it.id) } == true }
     val unresolved by graph.retained.count.collectAsStateWithLifecycle(0)
     val openPodcast: (Episode) -> Unit = { navigator.podcast(it.podcast) }
     val stop = {
@@ -146,11 +150,10 @@ private fun Shell(graph: AppGraph) {
             Navigation(navigator, typing) {
                 Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                     Column(Modifier.fillMaxSize()) {
-                        if (updateRequired != null) {
-                            Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(stringResource(R.string.update_required), Modifier.weight(1f))
-                                androidx.compose.material3.TextButton(onClick = { context.openStore() }) { Text(stringResource(R.string.update)) }
-                            }
+                        when (val shown = notice(updateRequired != null, session, deleting)) {
+                            Notice.Update -> NoticeRow(stringResource(R.string.update_required), stringResource(R.string.update)) { context.openStore() }
+                            is Notice.SignIn -> NoticeRow(stringResource(DesignR.string.signed_out_detail, shown.email), stringResource(DesignR.string.sign_in_again)) { navigator.signIn = true }
+                            null -> Unit
                         }
                         if (unresolved > 0) {
                             androidx.compose.material3.TextButton(onClick = { graph.scope.launch { runCatching { graph.retained.resolve() } } }) {
@@ -252,6 +255,14 @@ private fun Shell(graph: AppGraph) {
             listTarget?.let { episode -> AddToListSheet(graph, episode, onDismiss = { listTarget = null }) }
             if (navigator.signIn) SignIn(graph, onDismiss = { navigator.signIn = false })
         }
+    }
+}
+
+@Composable
+private fun NoticeRow(message: String, action: String, onAction: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(message, Modifier.weight(1f))
+        androidx.compose.material3.TextButton(onClick = onAction) { Text(action) }
     }
 }
 

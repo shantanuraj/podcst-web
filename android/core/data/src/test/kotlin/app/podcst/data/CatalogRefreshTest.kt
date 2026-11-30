@@ -25,7 +25,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class CatalogRefreshTest {
     private val context = RuntimeEnvironment.getApplication()
-    private val scopes = Scopes(context, null)
+    private val session = sessionOf(null)
+    private val scopes = Scopes(context, session)
     private val source = Podcast(id = 152, feed = "https://example.test/daily.xml", title = "Daily fixture")
 
     @After fun close() {
@@ -154,7 +155,7 @@ class CatalogRefreshTest {
         val catalog = CatalogRepository(server.api, scopes)
         val opening = async { runCatching { catalog.load(source, recheck = true, refreshIfStale = true) } }
         arrived.await()
-        scopes.suspendSync()
+        session.suspend()
         release.complete(Unit)
         assertTrue(opening.await().exceptionOrNull() is CancellationException)
         assertTrue(catalog.freshness.first().isEmpty())

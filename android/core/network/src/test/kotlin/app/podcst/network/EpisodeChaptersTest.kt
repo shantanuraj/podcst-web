@@ -3,6 +3,7 @@ package app.podcst.network
 import app.podcst.model.ChapterSource
 import app.podcst.model.Episode
 import app.podcst.model.EpisodeFile
+import app.podcst.network.testing.MemoryCookies
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
@@ -55,7 +56,7 @@ class EpisodeChaptersTest {
     @Test fun retiredResponsesCannotReturnChaptersOrRestoreCookies() = runTest {
         MockWebServer().use { server ->
             server.start()
-            val cookies = MemoryCookies().apply { write("old") }
+            val cookies = MemoryCookies("old")
             val api = PodcstApi(OkHttpClient(), cookies, USER_AGENT, server.url("/"))
             server.enqueue(MockResponse.Builder().body(response).headersDelay(250, TimeUnit.MILLISECONDS).addHeader("Set-Cookie", "session=stale; Path=/").build())
             val pending = async { runCatching { api.episodeChapters(episode) } }

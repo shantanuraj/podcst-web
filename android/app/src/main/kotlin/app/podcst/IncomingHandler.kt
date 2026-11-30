@@ -118,7 +118,7 @@ class IncomingHandler(private val context: Context, private val graph: AppGraph)
         val playing = graph.playback.state.value.episode?.identity
         val task = currentCoroutineContext().job
         var notice = ToastMessage("Preparing episode…", actions = listOf(ToastAction("Cancel") { task.cancel() }), persistent = true)
-        if (owner.accountId != null && !graph.scopes.verified) return null
+        if (!graph.scopes.reading) return null
         try {
             return merge<Result<Episode>?>(
                 flow {
@@ -136,7 +136,7 @@ class IncomingHandler(private val context: Context, private val graph: AppGraph)
                     emit(result)
                 },
                 graph.scopes.current.filter { it !== owner }.map { null },
-                graph.scopes.verification.filter { owner.accountId != null && !it }.map { null },
+                graph.scopes.readability.filter { !it }.map { null },
                 snapshotFlow { navigator.tab to navigator.stack.toList() }.filter { it != navigation }.map { null },
                 graph.playback.state.filter { it.episode?.identity != playing }.map { null },
             ).first()

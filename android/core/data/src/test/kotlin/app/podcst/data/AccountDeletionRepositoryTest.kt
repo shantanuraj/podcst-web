@@ -4,6 +4,7 @@ import app.podcst.model.AccountDeletion
 import app.podcst.model.DeletionPreparation
 import app.podcst.model.DeletionStatus
 import app.podcst.network.testing.FakeServer
+import app.podcst.network.testing.MemoryCookies
 import app.podcst.network.testing.Reply
 import java.io.File
 import kotlinx.coroutines.test.runTest
@@ -36,7 +37,7 @@ class AccountDeletionRepositoryTest {
     @Test fun lostResponseSurvivesRestartAndCleansOnlyAfterConfirmation() = runTest {
         var checking = "statusUnknown"
         var later = false
-        val server = FakeServer { call -> when {
+        val server = FakeServer(MemoryCookies("token")) { call -> when {
             call.path == "/api/auth/session" -> Reply(FakeServer.USER)
             call.path.endsWith("/status") && later -> Reply(File(System.getProperty("podcst.contracts"), "fixtures/future/deletion-status.json").readText(), 202)
             call.path.endsWith("/status") -> Reply(fixtures.getValue(checking).toString())
@@ -72,7 +73,7 @@ class AccountDeletionRepositoryTest {
 
     @Test fun cleanupFailureKeepsConfirmationAndResumesOfflineAtFailedStep() = runTest {
         var statusCalls = 0
-        val server = FakeServer { call -> when {
+        val server = FakeServer(MemoryCookies("token")) { call -> when {
             call.path == "/api/auth/session" -> Reply(FakeServer.USER)
             call.path.endsWith("/status") -> { statusCalls++; Reply("{}", 503) }
             call.body.contains("confirmed") -> Reply(fixtures.getValue("completed").toString())
@@ -97,7 +98,7 @@ class AccountDeletionRepositoryTest {
 
     @Test fun invalidProofCanBeCancelledButUnauthorizedSubmissionCannot() = runTest {
         var status = 422
-        val server = FakeServer { call -> when {
+        val server = FakeServer(MemoryCookies("token")) { call -> when {
             call.path == "/api/auth/session" -> Reply(FakeServer.USER)
             call.body.contains("confirmed") -> Reply("""{"message":"Refused"}""", status)
             else -> Reply(preparation)
@@ -120,7 +121,7 @@ class AccountDeletionRepositoryTest {
 
     @Test fun corruptDeletionFileIsPreservedAndBlocksAccountWork() = runTest {
         file.writeText("not json")
-        val server = FakeServer { Reply(FakeServer.USER) }
+        val server = FakeServer(MemoryCookies("token")) { Reply(FakeServer.USER) }
         val session = SessionRepository(application, server.api)
         session.restore()
         val deletion = AccountDeletionRepository(application, server.api, session)
@@ -132,7 +133,7 @@ class AccountDeletionRepositoryTest {
     @Test fun malformedCompletionCannotAuthorizeCleanup() = runTest {
         val content = """[{"accountId":"u1","outcome":"completed","cleanup":"Retire"}]"""
         file.writeText(content)
-        val server = FakeServer { Reply(FakeServer.USER) }
+        val server = FakeServer(MemoryCookies("token")) { Reply(FakeServer.USER) }
         val session = SessionRepository(application, server.api)
         val deletion = AccountDeletionRepository(application, server.api, session)
         deletion.clean = { _, _ -> fail("Malformed confirmation must not erase data") }
@@ -143,8 +144,9 @@ class AccountDeletionRepositoryTest {
 
     @Test fun unknownSubmissionRequiresServerPreparationBeforeItCanBeCancelled() = runTest {
         var refusePreparation = false
-        val server = FakeServer { call -> when {
+        val server = FakeServer(MemoryCookies("token")) { call -> when {
             call.path == "/api/auth/session" -> Reply(FakeServer.USER)
+            call.path == "/api/auth/email-login" -> Reply("""{"verified":true}""", cookie = "fresh")
             call.body.contains("confirmed") -> Reply("{}", 503)
             refusePreparation -> Reply("{}", 401)
             else -> Reply(preparation)
@@ -158,7 +160,12 @@ class AccountDeletionRepositoryTest {
         refusePreparation = true
         deletion.prepare("u1")
         assertEquals(DeletionStatus.unknown, deletion.records.value.single().outcome)
+        assertTrue(session.session.value.signInRequired)
         refusePreparation = false
+        deletion.prepare("u1")
+        assertEquals("Sign in to the same account again", deletion.error.value)
+        assertTrue(session.signIn("you@podcst.app", "123456"))
+        assertEquals("u1", session.verifiedAccount)
         awaitPrepare(deletion)
         assertNull(deletion.records.value.single().outcome)
         deletion.cancel("u1")

@@ -1,6 +1,7 @@
 package app.podcst.feature.podcast
 
 import app.podcst.data.SessionState
+import app.podcst.data.Standing
 import app.podcst.model.Episode
 import app.podcst.model.EpisodeFile
 import app.podcst.model.EpisodePage
@@ -151,6 +152,20 @@ class PodcastReaderTest {
         session.value = SessionState(user = User("second", "second@example.test"), loading = false); runCurrent()
         assertTrue(reader.paging.value.episodes.isEmpty())
         assertTrue(reader.source.value.episodes.isEmpty())
+    }
+
+    @Test fun aPrivatePodcastKeepsItsCachedEpisodesAndAsksNothingWhileSignInIsRequired() = runTest {
+        val private = route.copy(isPrivate = true)
+        val session = MutableStateFlow(SessionState(User("first", "first@example.test"), Standing.SignInRequired, loading = false))
+        var asked = 0
+        val reader = PodcastReader(private, backgroundScope, session, { { true } }, { private.copy(episodes = listOf(first), episodeCount = 1) }, { asked++; it }, { asked++; it }, { _, _, _ -> asked++; result() }, { asked++; fresh })
+        reader.resumeReads(); runCurrent()
+        assertEquals(listOf(first), reader.paging.value.episodes)
+        assertEquals(listOf(first), reader.source.value.episodes)
+        assertEquals(LoadState.Loaded, reader.load.value)
+        assertFalse(reader.paging.value.loading)
+        reader.loadMore(); runCurrent()
+        assertEquals(0, asked)
     }
 
     @Test fun backgroundingCancelsReadsAndPendingRechecksAreBounded() = runTest {

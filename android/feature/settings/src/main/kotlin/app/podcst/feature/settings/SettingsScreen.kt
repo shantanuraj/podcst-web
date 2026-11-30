@@ -215,17 +215,21 @@ private fun SettingsContent(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 32.dp),
         ) {
-            AccountCard(state.user, onSignIn)
+            AccountCard(state.user, state.signInRequired, onSignIn)
             Section(stringResource(R.string.support)) {
                 SettingRow(stringResource(R.string.contact_us), onClick = onContact, divider = false)
             }
             state.user?.let { user ->
                 Section(stringResource(R.string.account)) {
-                    if (state.passkeys.isEmpty() && user.hasPasskey) {
-                        SettingRow(stringResource(R.string.passkey), value = stringResource(R.string.passkey_on))
+                    if (state.signInRequired) {
+                        SettingRow(stringResource(DesignR.string.sign_in_again), onClick = onSignIn, action = true)
+                    } else {
+                        if (state.passkeys.isEmpty() && user.hasPasskey) {
+                            SettingRow(stringResource(R.string.passkey), value = stringResource(R.string.passkey_on))
+                        }
+                        state.passkeys.forEach { passkey -> PasskeyRow(passkey) { removing = passkey } }
+                        SettingRow(stringResource(R.string.add_passkey), onClick = onAddPasskey, action = true)
                     }
-                    state.passkeys.forEach { passkey -> PasskeyRow(passkey) { removing = passkey } }
-                    SettingRow(stringResource(R.string.add_passkey), onClick = onAddPasskey, action = true)
                     SettingRow(stringResource(R.string.sign_out), onClick = onSignOut, action = true, divider = false)
                 }
             }
@@ -279,13 +283,13 @@ private fun SettingsContent(
 }
 
 @Composable
-private fun AccountCard(user: User?, onSignIn: () -> Unit) {
+private fun AccountCard(user: User?, signInRequired: Boolean, onSignIn: () -> Unit) {
     val colors = Podcst.colors
     Card(Modifier.fillMaxWidth().padding(top = 8.dp), corner = 16.dp) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .then(if (user == null) Modifier.clickable(role = Role.Button, onClick = onSignIn) else Modifier)
+                .then(if (user == null || signInRequired) Modifier.clickable(role = Role.Button, onClick = onSignIn) else Modifier)
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -300,18 +304,17 @@ private fun AccountCard(user: User?, onSignIn: () -> Unit) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(user?.email ?: stringResource(R.string.sign_in), style = Podcst.type.label, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    stringResource(
-                        when {
-                            user == null -> R.string.sign_in_detail
-                            user.hasPasskey -> R.string.signed_in_passkey
-                            else -> R.string.signed_in_sync
-                        },
-                    ),
+                    when {
+                        user == null -> stringResource(R.string.sign_in_detail)
+                        signInRequired -> stringResource(DesignR.string.signed_out_detail, user.email)
+                        user.hasPasskey -> stringResource(R.string.signed_in_passkey)
+                        else -> stringResource(R.string.signed_in_sync)
+                    },
                     style = Podcst.type.meta,
                     color = colors.tertiary,
                 )
             }
-            if (user == null) Icon(PodcstIcons.ChevronRight, null, Modifier.size(16.dp), tint = colors.muted)
+            if (user == null || signInRequired) Icon(PodcstIcons.ChevronRight, null, Modifier.size(16.dp), tint = colors.muted)
         }
     }
 }
