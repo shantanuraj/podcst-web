@@ -70,7 +70,7 @@ public final class APIClient: PodcastDetailService {
         let request = Task { @MainActor [weak self] in
             guard let self else { throw APIError(statusCode: 0, message: "API client unavailable") }
             defer { self.topRequests[key] = nil }
-            let rows: [RawPodcast] = try await self.get(path: "/api/top", query: [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "locale", value: locale)], usesSession: false)
+            let rows: [RawPodcast] = try await self.get(path: "/api/top", query: [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "locale", value: locale)], authorization: .anonymous)
             let podcasts = rows.map { self.mapPodcast($0) }
             self.topCache.store(podcasts, key: key)
             return podcasts
@@ -103,7 +103,7 @@ public final class APIClient: PodcastDetailService {
                 guard let self else { throw CancellationError() }
                 defer { self.relatedRequests[key] = nil }
                 do {
-                    let rows: [RawPodcast] = try await self.get(path: "/api/feed/related", query: [URLQueryItem(name: "id", value: String(podcastID)), URLQueryItem(name: "locale", value: locale)], usesSession: false)
+                    let rows: [RawPodcast] = try await self.get(path: "/api/feed/related", query: [URLQueryItem(name: "id", value: String(podcastID)), URLQueryItem(name: "locale", value: locale)], authorization: .anonymous)
                     try Task.checkCancellation()
                     let podcasts = rows.map { self.mapPodcast($0) }
                     self.relatedCache.store(podcasts, key: key)
@@ -132,7 +132,7 @@ public final class APIClient: PodcastDetailService {
     public func podcast(feed: String, forceRefresh: Bool = false) async throws -> Podcast {
         try await feedCache.load(.feed(feed), refreshing: forceRefresh) {
             let raw: RawPodcast = self.hasSession
-                ? try await self.post(path: "/api/feed", body: ["url": feed])
+                ? try await self.post(path: "/api/feed", body: ["url": feed], authorization: .required)
                 : try await self.get(path: "/api/feed", query: [URLQueryItem(name: "url", value: feed)])
             return try self.mapFullPodcast(raw, feedFallback: feed)
         }
@@ -254,7 +254,7 @@ public final class APIClient: PodcastDetailService {
     }
 
     func publicEpisode(podcastID: Int, episodeID: Int) async throws -> Episode {
-        let raw: RawPublicEpisode = try await get(path: "/api/episodes/\(episodeID)", query: [URLQueryItem(name: "podcastId", value: String(podcastID))], usesSession: false)
+        let raw: RawPublicEpisode = try await get(path: "/api/episodes/\(episodeID)", query: [URLQueryItem(name: "podcastId", value: String(podcastID))], authorization: .anonymous)
         let podcast = mapPodcastInfo(raw.podcast)
         let episode = mapEpisode(raw.episode, podcastId: podcast.id, feedFallback: podcast.feed, coverFallback: podcast.cover, titleFallback: podcast.title)
         guard podcast.id == podcastID, episode.id == episodeID, episode.podcastId == podcastID, podcast.isPrivate != true, episode.isPrivate != true else { throw DurableStateFailure.protocolViolation }
@@ -264,9 +264,7 @@ public final class APIClient: PodcastDetailService {
     func chapters(for episode: Episode) async throws -> EpisodeChapters {
         try Task.checkCancellation()
         guard let id = episode.id else { return EpisodeChapters(chapters: [], source: .none) }
-        guard episode.isPrivate != true || hasSession && currentUserID != nil else {
-            throw APIError(statusCode: 401, message: "Authentication required")
-        }
+        guard episode.isPrivate != true || hasSession && currentUserID != nil else { throw APIError.authenticationRequired }
         let raw: RawEpisodeChapters = try await get(path: "/api/episodes/\(id)/chapters", cachePolicy: .reloadIgnoringLocalCacheData)
         try Task.checkCancellation()
         let chapters = raw.source == .none ? [] : raw.chapters.map { Chapter(title: $0.title, start: $0.start) }
@@ -309,12 +307,12 @@ public final class APIClient: PodcastDetailService {
     }
 
     public func sessionUser() async throws -> User? {
-        let raw: RawSession = try await get(path: "/api/auth/session")
-        guard let user = raw.user else {
-            restoreAccount(nil)
+        let reply = try await send(method: "GET", path: "/api/auth/session", query: [], body: Optional<EmptyBody>.none)
+        let session: RawSession = try decode(reply.data)
+        guard let user = session.user else {
+            discard(reply.credential)
             return nil
         }
-        restoreAccount(user.id)
         return User(id: user.id, email: user.email, name: user.name, image: user.image, hasPasskey: user.hasPasskey)
     }
 
@@ -322,17 +320,21 @@ public final class APIClient: PodcastDetailService {
         let _: RawSent = try await post(path: "/api/auth/verify", body: ["email": email])
     }
 
-    public func signIn(email: String, code: String) async throws -> User? {
+    public func signIn(email: String, code: String) async throws -> User {
         beginAuthentication()
         let _: RawVerified = try await post(path: "/api/auth/email-login", body: ["email": email, "code": code])
-        let user = try await sessionUser()
+        return try await signedInUser()
+    }
+
+    private func signedInUser() async throws -> User {
+        guard let user = try await sessionUser() else { throw APIError.authenticationRequired }
         subscriptionRequest?.cancel()
         subscriptionRequest = nil
-        feedCache.clear()
+        if user.id != currentUserID { feedCache.clear() }
         return user
     }
 
-    public func signInWithPasskey(email: String? = nil) async throws -> User? {
+    public func signInWithPasskey(email: String? = nil) async throws -> User {
         beginAuthentication()
         let revision = sessionRevision
         let start: RawPasskeyLogin = try await post(path: "/api/auth/login", body: ["discoverable": true])
@@ -345,17 +347,13 @@ public final class APIClient: PodcastDetailService {
         guard result.verified else {
             throw APIError(statusCode: 400, message: "Passkey verification failed")
         }
-        let user = try await sessionUser()
-        subscriptionRequest?.cancel()
-        subscriptionRequest = nil
-        feedCache.clear()
-        return user
+        return try await signedInUser()
     }
 
     public func registerPasskey() async throws {
-        guard hasSession, let account = currentUserID else { throw APIError(statusCode: 401, message: "Authentication required") }
+        guard hasSession, let account = currentUserID else { throw APIError.authenticationRequired }
         let revision = sessionRevision
-        let start: RawPasskeyRegistration = try await post(path: "/api/auth/register", body: EmptyBody())
+        let start: RawPasskeyRegistration = try await post(path: "/api/auth/register", body: EmptyBody(), authorization: .required)
         let options = start.options
         guard let challenge = Data(base64URL: options.challenge), let userID = Data(base64URL: options.user.id), !options.rp.id.isEmpty else {
             throw APIError(statusCode: 400, message: "Invalid passkey registration options")
@@ -368,7 +366,7 @@ public final class APIClient: PodcastDetailService {
         }
         let credential = try await authorizePasskey(request: request)
         guard sessionRevision == revision, currentUserID == account else { throw CancellationError() }
-        let result: RawPasskeyResult = try await post(path: "/api/auth/register", body: PasskeyVerification(response: credential, flowId: start.flowId))
+        let result: RawPasskeyResult = try await post(path: "/api/auth/register", body: PasskeyVerification(response: credential, flowId: start.flowId), authorization: .required)
         guard result.verified else { throw APIError(statusCode: 400, message: "Passkey registration failed") }
     }
 
@@ -424,10 +422,11 @@ public final class APIClient: PodcastDetailService {
     }
 
     public func signOut() async {
+        guard hasSession, let sessionCookie else { clearSession(); return }
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/auth/logout"))
         request.httpMethod = "POST"
         request.identifyClient()
-        if let sessionCookie { request.setValue("session=\(sessionCookie)", forHTTPHeaderField: "Cookie") }
+        request.setValue("session=\(sessionCookie)", forHTTPHeaderField: "Cookie")
         clearSession()
         _ = try? await session.data(for: request)
     }
@@ -470,7 +469,7 @@ public final class APIClient: PodcastDetailService {
     }
 
     private func fetchSubscriptions() async throws -> [Podcast] {
-        let rows: [RawPodcast] = try await get(path: "/api/subscriptions")
+        let rows: [RawPodcast] = try await get(path: "/api/subscriptions", authorization: .required)
         let podcasts = try rows.map { try mapFullPodcast($0) }
         feedCache.markSubscribed(podcasts)
         return podcasts
@@ -491,7 +490,7 @@ public final class APIClient: PodcastDetailService {
     }
 
     public func currentProgress() async throws -> PlaybackProgress? {
-        let raw: RawProgress? = try await get(path: "/api/progress")
+        let raw: RawProgress? = try await get(path: "/api/progress", authorization: .required)
         guard let raw else { return nil }
         return PlaybackProgress(episode: mapEpisode(raw.episode), position: raw.position)
     }
@@ -504,7 +503,7 @@ public final class APIClient: PodcastDetailService {
             try Task.checkCancellation()
             guard revision == sessionRevision else { throw CancellationError() }
             let batch = ids[offset..<min(offset + 200, ids.count)]
-            let page: [RawEpisodeProgress] = try await get(path: "/api/progress", query: [URLQueryItem(name: "episodeIds", value: batch.map(String.init).joined(separator: ","))])
+            let page: [RawEpisodeProgress] = try await get(path: "/api/progress", query: [URLQueryItem(name: "episodeIds", value: batch.map(String.init).joined(separator: ","))], authorization: .required)
             rows.append(contentsOf: page.map { EpisodeProgress(episodeId: $0.episodeId, position: $0.position, completed: $0.completed) })
         }
         return rows
@@ -513,39 +512,39 @@ public final class APIClient: PodcastDetailService {
     func progressState(ids: [Int]? = nil) async throws -> StateSnapshot<StateProgressItem> {
         var query = [URLQueryItem(name: "view", value: "state")]
         query.append(ids.map { URLQueryItem(name: "episodeIds", value: $0.map(String.init).joined(separator: ",")) } ?? URLQueryItem(name: "recent", value: "1"))
-        return try await get(path: "/api/progress", query: query)
+        return try await get(path: "/api/progress", query: query, authorization: .required)
     }
 
     func followState() async throws -> StateSnapshot<StateFollowItem> {
-        try await get(path: "/api/subscriptions", query: [URLQueryItem(name: "view", value: "membership")])
+        try await get(path: "/api/subscriptions", query: [URLQueryItem(name: "view", value: "membership")], authorization: .required)
     }
 
     func changeProgress(_ batch: StateBatch<StateProgressChange>) async throws -> StateAcknowledgement<StateProgressResult> {
-        try await put(path: "/api/progress", body: batch)
+        try await put(path: "/api/progress", body: batch, authorization: .required)
     }
 
     func changeFollows(_ batch: StateBatch<StateFollowChange>) async throws -> StateAcknowledgement<StateFollowResult> {
-        try await post(path: "/api/subscriptions", body: batch)
+        try await post(path: "/api/subscriptions", body: batch, authorization: .required)
     }
 
     func resolveFollows(_ feeds: [String], scope: StateScope) async throws -> FollowResolution {
-        return try await post(path: "/api/subscriptions/resolve", body: FeedImportRequest(accountId: scope.accountId, generation: scope.generation, feedUrls: feeds))
+        return try await post(path: "/api/subscriptions/resolve", body: FeedImportRequest(accountId: scope.accountId, generation: scope.generation, feedUrls: feeds), authorization: .required)
     }
 
     func lists() async throws -> StarLists {
-        let raw: RawEpisodeLists = try await get(path: "/api/lists")
+        let raw: RawEpisodeLists = try await get(path: "/api/lists", authorization: .required)
         return StarLists(scope: StateScope(protocol: raw.protocol, accountId: raw.accountId, generation: raw.generation), lists: raw.lists)
     }
 
     func listMembership(id: String) async throws -> ListSnapshot {
-        let raw: RawListSnapshot = try await get(path: "/api/lists/\(id)/items", query: [URLQueryItem(name: "view", value: "membership")])
+        let raw: RawListSnapshot = try await get(path: "/api/lists/\(id)/items", query: [URLQueryItem(name: "view", value: "membership")], authorization: .required)
         return ListSnapshot(scope: raw.scope, listId: raw.listId, revision: raw.revision, items: raw.items.map(\.membership))
     }
 
     func listEpisodes(id: String, cursor: String? = nil) async throws -> ListEpisodePage {
         var query = [URLQueryItem(name: "view", value: "episodes")]
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
-        let raw: RawListEpisodePage = try await get(path: "/api/lists/\(id)/items", query: query)
+        let raw: RawListEpisodePage = try await get(path: "/api/lists/\(id)/items", query: query, authorization: .required)
         return ListEpisodePage(scope: StateScope(protocol: raw.protocol, accountId: raw.accountId, generation: raw.generation), listId: raw.listId, revision: raw.revision, items: raw.items.map {
             ListEpisodeItem(membership: $0.membership, episode: $0.episode.map { mapEpisode($0) }, freshness: $0.freshness)
         }, nextCursor: raw.nextCursor)
@@ -556,7 +555,7 @@ public final class APIClient: PodcastDetailService {
         if let scope = batch.scope {
             struct Change: Encodable { var op: ListChange.Operation; var episodeId: String }
             struct Body: Encodable { var `protocol` = 1; var accountId: String; var generation: String; var clientId: String; var sequence: String; var changes: [Change] }
-            raw = try await post(path: "/api/lists/\(id)/changes", body: Body(accountId: scope.accountId, generation: scope.generation, clientId: batch.clientId, sequence: batch.sequence, changes: batch.changes.map { Change(op: $0.op, episodeId: String($0.episodeId)) }))
+            raw = try await post(path: "/api/lists/\(id)/changes", body: Body(accountId: scope.accountId, generation: scope.generation, clientId: batch.clientId, sequence: batch.sequence, changes: batch.changes.map { Change(op: $0.op, episodeId: String($0.episodeId)) }), authorization: .required)
         } else { throw DurableStateFailure.protocolViolation }
         return raw.acknowledgement
     }
@@ -564,12 +563,12 @@ public final class APIClient: PodcastDetailService {
     func migrateList(id: String, batch: ListBatch, scope: StateScope) async throws -> ListAcknowledgement {
         struct Body: Encodable { var `protocol` = 1; var accountId: String; var generation: String; var batch: ListBatch }
         guard batch.scope == nil else { throw DurableStateFailure.protocolViolation }
-        let raw: RawListAcknowledgement = try await post(path: "/api/lists/\(id)/migration", body: Body(accountId: scope.accountId, generation: scope.generation, batch: batch))
+        let raw: RawListAcknowledgement = try await post(path: "/api/lists/\(id)/migration", body: Body(accountId: scope.accountId, generation: scope.generation, batch: batch), authorization: .required)
         return raw.acknowledgement
     }
 
     func account() async throws -> Account {
-        let raw: RawAccount = try await get(path: "/api/account")
+        let raw: RawAccount = try await get(path: "/api/account", authorization: .required)
         return Account(
             created: raw.createdAt.flatMap(Self.isoDate),
             passkeys: raw.passkeys.compactMap { passkey in
@@ -582,25 +581,25 @@ public final class APIClient: PodcastDetailService {
     }
 
     func savePreferences(_ options: AudioOptions) async throws -> AudioOptions {
-        let raw: RawPreferences = try await put(path: "/api/account/preferences", body: RawPreferences(options))
+        let raw: RawPreferences = try await put(path: "/api/account/preferences", body: RawPreferences(options), authorization: .required)
         return raw.options
     }
 
     func removePasskey(id: String) async throws {
-        let _: RawSuccess = try await delete(path: "/api/account/passkeys/\(id)", query: [])
+        let _: RawSuccess = try await delete(path: "/api/account/passkeys/\(id)", authorization: .required)
     }
 
     func prepareDeletion(account: String) async throws -> DeletionPreparation {
-        try await post(path: "/api/account/deletion", body: ["accountId": account])
+        try await post(path: "/api/account/deletion", body: ["accountId": account], authorization: .required)
     }
 
     func submitDeletion(operation: String, code: String) async throws -> DeletionOutcome {
         struct Body: Encodable { let operationId: String; let code: String; let confirmed = true }
-        return try await request(method: "DELETE", path: "/api/account/deletion", query: [], body: Body(operationId: operation, code: code))
+        return try await request(method: "DELETE", path: "/api/account/deletion", query: [], body: Body(operationId: operation, code: code), authorization: .required)
     }
 
     func deletionStatus(receipt: String) async throws -> DeletionOutcome {
-        try await request(method: "POST", path: "/api/account/deletion/status", query: [], body: ["receipt": receipt], usesSession: false)
+        try await request(method: "POST", path: "/api/account/deletion/status", query: [], body: ["receipt": receipt], authorization: .anonymous)
     }
 
     func eraseCredentials(account: String) throws {
@@ -615,25 +614,39 @@ public final class APIClient: PodcastDetailService {
         try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)
     }
 
-    private func get<T: Decodable>(path: String, query: [URLQueryItem] = [], usesSession: Bool = true, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) async throws -> T {
-        try await request(method: "GET", path: path, query: query, body: Optional<EmptyBody>.none, usesSession: usesSession, cachePolicy: cachePolicy)
+    private enum Authorization { case anonymous, optional, required }
+
+    private func get<T: Decodable>(path: String, query: [URLQueryItem] = [], authorization: Authorization = .optional, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) async throws -> T {
+        try await request(method: "GET", path: path, query: query, body: Optional<EmptyBody>.none, authorization: authorization, cachePolicy: cachePolicy)
     }
 
-    private func post<T: Decodable, B: Encodable>(path: String, body: B) async throws -> T {
-        try await request(method: "POST", path: path, query: [], body: body)
+    private func post<T: Decodable, B: Encodable>(path: String, body: B, authorization: Authorization = .optional) async throws -> T {
+        try await request(method: "POST", path: path, query: [], body: body, authorization: authorization)
     }
 
-    private func put<T: Decodable, B: Encodable>(path: String, body: B) async throws -> T {
-        try await request(method: "PUT", path: path, query: [], body: body)
+    private func put<T: Decodable, B: Encodable>(path: String, body: B, authorization: Authorization) async throws -> T {
+        try await request(method: "PUT", path: path, query: [], body: body, authorization: authorization)
     }
 
-    private func delete<T: Decodable>(path: String, query: [URLQueryItem]) async throws -> T {
-        try await request(method: "DELETE", path: path, query: query, body: Optional<EmptyBody>.none)
+    private func delete<T: Decodable>(path: String, authorization: Authorization) async throws -> T {
+        try await request(method: "DELETE", path: path, query: [], body: Optional<EmptyBody>.none, authorization: authorization)
     }
 
-    private func request<T: Decodable, B: Encodable>(method: String, path: String, query: [URLQueryItem], body: B?, usesSession: Bool = true, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) async throws -> T {
-        if usesSession, let currentUserID, deletionBlocked?(currentUserID) == true,
+    private func request<T: Decodable, B: Encodable>(method: String, path: String, query: [URLQueryItem], body: B?, authorization: Authorization = .optional, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) async throws -> T {
+        try decode(await send(method: method, path: path, query: query, body: body, authorization: authorization, cachePolicy: cachePolicy).data)
+    }
+
+    private func decode<T: Decodable>(_ data: Data) throws -> T {
+        if data.isEmpty { return try JSONDecoder().decode(T.self, from: Data("{}".utf8)) }
+        do { return try JSONDecoder().decode(T.self, from: data) }
+        catch { throw DurableStateFailure.protocolViolation }
+    }
+
+    private func send<B: Encodable>(method: String, path: String, query: [URLQueryItem], body: B?, authorization: Authorization = .optional, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) async throws -> (data: Data, credential: String?) {
+        if authorization != .anonymous, let currentUserID, deletionBlocked?(currentUserID) == true,
            !path.hasPrefix("/api/account/deletion"), !path.hasPrefix("/api/auth/") { throw DurableStateFailure.suspended }
+        let credential = authorization != .anonymous && hasSession ? sessionCookie : nil
+        if authorization == .required, credential == nil { throw APIError.authenticationRequired }
         var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
         components?.queryItems = query.isEmpty ? nil : query
         guard let url = components?.url else { throw APIError(statusCode: 0, message: "Invalid API URL") }
@@ -646,23 +659,30 @@ public final class APIClient: PodcastDetailService {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let revision = sessionRevision
-        let cookie = sessionCookie
-        if usesSession, let cookie { request.setValue("session=\(cookie)", forHTTPHeaderField: "Cookie") }
+        if let credential { request.setValue("session=\(credential)", forHTTPHeaderField: "Cookie") }
 
         let (data, response) = try await session.data(for: request)
-        guard !usesSession || revision == sessionRevision else { throw CancellationError() }
+        guard authorization == .anonymous || revision == sessionRevision else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw APIError(statusCode: 0, message: "Invalid API response") }
-        if usesSession { persistCookie(from: http) }
+        if authorization != .anonymous { persistCookie(from: http) }
         let failure = (!(200..<300).contains(http.statusCode) || http.statusCode == 202) ? (try? JSONDecoder().decode(RawError.self, from: data)) : nil
         let route = "\(method) \(path)"
         if failure?.code == "update_required" { refusedRequest = route }
         else if (200..<300).contains(http.statusCode), refusedRequest == route { refusedRequest = nil }
         if !(200..<300).contains(http.statusCode) || http.statusCode == 202 && failure?.code == "content_pending" {
-            throw APIError(statusCode: http.statusCode, message: failure?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode), code: failure?.code, retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init), freshness: failure?.freshness)
+            let error = APIError(statusCode: http.statusCode, message: failure?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode), code: failure?.code, retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init), freshness: failure?.freshness)
+            if error.unauthenticated { discard(credential) }
+            if authorization == .optional, credential == nil, currentUserID != nil, !path.hasPrefix("/api/auth/"),
+               [401, 403, 404].contains(http.statusCode) { throw DurableStateFailure.suspended }
+            throw error
         }
-        if data.isEmpty { return try JSONDecoder().decode(T.self, from: Data("{}".utf8)) }
-        do { return try JSONDecoder().decode(T.self, from: data) }
-        catch { throw DurableStateFailure.protocolViolation }
+        return (data, credential)
+    }
+
+    private func discard(_ credential: String?) {
+        guard let credential, credential == sessionCookie else { return }
+        sessionCookie = nil
+        try? keychain.delete()
     }
 
     private func persistCookie(from response: HTTPURLResponse) {
@@ -671,6 +691,7 @@ public final class APIClient: PodcastDetailService {
         }).map({ String(describing: $0.value) }) else { return }
         guard let pair = value.split(separator: ";", maxSplits: 1).first, pair.starts(with: "session=") else { return }
         let cookie = String(pair.dropFirst("session=".count))
+        guard cookie != sessionCookie else { return }
         sessionCookie = cookie
         keychain.write(cookie)
     }
@@ -1132,7 +1153,15 @@ private struct RawPasskeyOptions: Decodable {
     var allowCredentials: [RawPasskeyDescriptor]?
 }
 private struct RawPasskeyDescriptor: Decodable { var id: String }
-private struct RawSession: Decodable { var user: RawUser? }
+private struct RawSession: Decodable {
+    var user: RawUser?
+
+    private enum CodingKeys: String, CodingKey { case user }
+
+    init(from decoder: Decoder) throws {
+        user = try decoder.container(keyedBy: CodingKeys.self).decode(RawUser?.self, forKey: .user)
+    }
+}
 private struct RawUser: Decodable { var id: String; var email: String; var name: String?; var image: String?; var hasPasskey: Bool }
 private struct ResolvePodcastBody: Encodable { var itunes_id: String; var locale: String }
 private struct RawPodcastIdentity: Decodable { @CatalogueID var id: Int }

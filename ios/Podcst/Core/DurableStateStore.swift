@@ -2,7 +2,6 @@ import Foundation
 import Observation
 
 @MainActor protocol DurableStateAPI {
-    func sessionUser() async throws -> User?
     func progressState(ids: [Int]?) async throws -> StateSnapshot<StateProgressItem>
     func followState() async throws -> StateSnapshot<StateFollowItem>
     func changeProgress(_ batch: StateBatch<StateProgressChange>) async throws -> StateAcknowledgement<StateProgressResult>
@@ -78,6 +77,7 @@ private struct DurableRoot: Codable {
     private(set) var readable = true
     @ObservationIgnored private let url: URL
     @ObservationIgnored private let api: any DurableStateAPI
+    @ObservationIgnored private let authority: any SessionAuthority
     @ObservationIgnored private let save: (Data, URL) throws -> Void
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var epoch = UUID()
@@ -85,11 +85,11 @@ private struct DurableRoot: Codable {
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var retryAfter = Date.distantPast
     @ObservationIgnored private var retries = 0
-    @ObservationIgnored private var authenticationPaused = false
 
-    init(directory: URL, api: any DurableStateAPI, accountID: String? = nil, save: ((Data, URL) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) {
+    init(directory: URL, api: any DurableStateAPI, authority: any SessionAuthority, accountID: String? = nil, save: ((Data, URL) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) {
         url = directory.appendingPathComponent("durable-state-v1.json")
         self.api = api
+        self.authority = authority
         self.accountID = accountID
         self.save = save ?? Self.protectedWrite
         self.now = now
@@ -331,18 +331,16 @@ private struct DurableRoot: Codable {
         accountID = id
         if id == nil { isSuspended = false }
     }
-    func activate(accountID: String?, verifiedAccountID: String? = nil) async throws {
+    func activate(accountID: String?) async throws {
         if self.accountID != accountID { selectAccount(accountID) }
         guard let accountID else { verified = false; return }
-        if verified && !authenticationPaused { return }
+        if verified { return }
         let token = epoch
-        if authenticationPaused || verifiedAccountID != accountID {
-            guard try await api.sessionUser()?.id == accountID else { throw DurableStateFailure.suspended }
-        }
+        let authenticated = try await authority.authenticated(accountID)
         try check(token)
         verified = true
         isSuspended = false
-        authenticationPaused = false
+        guard authenticated else { return }
         try commit { root in
             var state = root.accounts[accountID] ?? DurableAccount()
             for podcast in root.guestFollows {
@@ -353,6 +351,10 @@ private struct DurableRoot: Codable {
             root.accounts[accountID] = state
             root.guestFollows = []
         }
+    }
+    private func authenticated() async -> Bool {
+        guard verified, let accountID, (try? await authority.authenticated(accountID)) == true else { return false }
+        return verified && self.accountID == accountID
     }
     private func check(_ token: UUID) throws {
         try Task.checkCancellation()
@@ -449,14 +451,13 @@ private struct DurableRoot: Codable {
             didRecover()
         } catch {
             try check(token)
-            pauseIfUnauthenticated(error)
-            if !(error is CancellationError) { self.error = error.localizedDescription }
+            if !(error is CancellationError), !error.unauthenticated { self.error = error.localizedDescription }
             throw error
         }
     }
 
     func refreshProgress(ids: [Int]) async throws {
-        guard verified else { return }
+        guard await authenticated() else { return }
         var token = epoch
         let ids = Array(Set(ids)).sorted()
         for offset in stride(from: 0, to: ids.count, by: 200) {
@@ -469,7 +470,6 @@ private struct DurableRoot: Codable {
                 if account.progress.blocked == nil { try installProgress(snapshot, requested: requested, retire: false) }
             } catch {
                 try check(token)
-                pauseIfUnauthenticated(error)
                 throw error
             }
         }
@@ -496,7 +496,7 @@ private struct DurableRoot: Codable {
     }
 
     func flush(includeFollows: Bool = true) async {
-        guard verified, readable, !authenticationPaused, now() >= retryAfter else { return }
+        guard readable, now() >= retryAfter, await authenticated() else { return }
         if let worker {
             await worker.value
             if error == nil, !blocked, account.progress.pending || (includeFollows && account.follows.pending) { await flush(includeFollows: includeFollows) }
@@ -518,7 +518,7 @@ private struct DurableRoot: Codable {
                     do { try await syncProgress(scope, token: token) }
                     catch { try check(token); try record(error, progress: true) }
                 }
-                if includeFollows, account.follows.blocked == nil, !authenticationPaused {
+                if includeFollows, account.follows.blocked == nil, await authenticated() {
                     do { try await syncFollows(scope, token: token) }
                     catch { try check(token); try record(error, progress: false) }
                 }
@@ -566,12 +566,9 @@ private struct DurableRoot: Codable {
             try installFollows(snapshot)
         } while account.follows.pending
     }
-    private func pauseIfUnauthenticated(_ failure: Error) {
-        if failure.unauthenticated { authenticationPaused = true; verified = false }
-    }
     private func record(_ failure: Error, progress: Bool) throws {
+        if failure.unauthenticated { if readable { error = nil }; return }
         error = failure.localizedDescription
-        if failure.unauthenticated { pauseIfUnauthenticated(failure); return }
         retries += 1
         retryAfter = now().addingTimeInterval(failure.retryDelay(failures: retries))
         guard let fence = failure.stateFence, (progress ? account.progress.blocked : account.follows.blocked) == nil else { return }

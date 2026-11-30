@@ -78,6 +78,7 @@ struct RootView: View {
     @State private var initialTabConfigured = false
     @State private var queueRetryError: String?
     @State private var incoming: IncomingLink?
+    @State private var showingLogin = false
 
     var body: some View {
         @Bindable var router = router
@@ -106,6 +107,7 @@ struct RootView: View {
         }
         .safeAreaInset(edge: .top) {
             if api.updateRequired { UpdateNotice() }
+            else if let notice = session.signInNotice { SignInNoticeBar(notice: notice) { showingLogin = true } }
         }
         .tint(PodcstPalette.accent)
         .background(PodcstPalette.paper)
@@ -120,6 +122,7 @@ struct RootView: View {
             AddToListSheet(episode: episode)
         }
         .shareSheet(Binding { router.showingPlayer ? nil : router.sharing } set: { router.sharing = $0 })
+        .sheet(isPresented: $showingLogin) { LoginView() }
         .fullScreenCover(isPresented: onboarding) {
             OnboardingView(api: api, session: session) { onboarded = true }
         }
@@ -298,6 +301,29 @@ private struct UpdateNotice: View {
         }
         .padding()
         .background(PodcstPalette.paper)
+    }
+}
+
+private struct SignInNoticeBar: View {
+    let notice: SignInNotice
+    let signIn: () -> Void
+
+    var body: some View {
+        Button(action: signIn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(notice.title)
+                    .font(.sans(.footnote).weight(.semibold))
+                    .foregroundStyle(PodcstPalette.accent)
+                Text(notice.detail)
+                    .font(.sans(.footnote))
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            .background(PodcstPalette.paper)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

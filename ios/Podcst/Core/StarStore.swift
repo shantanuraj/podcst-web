@@ -3,7 +3,6 @@ import Observation
 
 @MainActor
 protocol StarAPI {
-    func sessionUser() async throws -> User?
     func lists() async throws -> StarLists
     func listMembership(id: String) async throws -> ListSnapshot
     func listEpisodes(id: String, cursor: String?) async throws -> ListEpisodePage
@@ -148,22 +147,23 @@ final class StarStore {
     @ObservationIgnored private let url: URL
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let api: (any StarAPI)?
+    @ObservationIgnored private weak var authority: (any SessionAuthority)?
     @ObservationIgnored private let save: (Data, URL) throws -> Void
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var syncing: Task<Void, Never>?
     @ObservationIgnored private var readable = true
-    @ObservationIgnored private var authenticationPaused = false
     @ObservationIgnored private var attempts = 0
     @ObservationIgnored private var nextAttempt = Date.distantPast
     @ObservationIgnored private var lastSync = Date.distantPast
 
-    init(accountID: String? = nil, directory: URL? = nil, api: (any StarAPI)? = nil, save: ((Data, URL) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) {
+    init(accountID: String? = nil, directory: URL? = nil, api: (any StarAPI)? = nil, authority: (any SessionAuthority)? = nil, save: ((Data, URL) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Podcst", isDirectory: true)
         let directory = directory ?? base.appendingPathComponent("EpisodeLists", isDirectory: true)
         url = directory.appendingPathComponent("lists-v1.json")
         self.accountID = accountID
         self.now = now
         self.api = api
+        self.authority = authority
         self.save = save ?? { data, url in
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             var file = url.deletingLastPathComponent()
@@ -229,7 +229,6 @@ final class StarStore {
     }
 
     func suspend() {
-        authenticationPaused = true
         generation = UUID()
         syncing?.cancel()
         syncing = nil
@@ -239,7 +238,7 @@ final class StarStore {
 
     func resume(accountID: String?) {
         guard self.accountID == accountID else { return }
-        authenticationPaused = false
+        guard accountID != nil else { ready = readable; publish(); return }
         Task { await refresh() }
     }
 
@@ -251,7 +250,6 @@ final class StarStore {
         try commit(next)
         accountID = id
         ready = readable && activate
-        authenticationPaused = !activate
         nextAttempt = .distantPast
         publish()
     }
@@ -297,22 +295,24 @@ final class StarStore {
     }
 
     func refresh() async {
-        guard let api, readable, !authenticationPaused, now() >= nextAttempt else { return }
-        guard let accountID else { ready = true; publish(); return }
+        guard let api, let authority, let accountID, readable, now() >= nextAttempt else { return }
         if let syncing { await syncing.value; return }
         let token = generation
         let task = Task { [self] in
             defer { if token == generation { syncing = nil } }
             do {
-                let user = try await api.sessionUser()
-                try check(token)
-                guard user?.id == accountID else {
+                let authenticated: Bool
+                do { authenticated = try await authority.authenticated(accountID) }
+                catch DurableStateFailure.suspended {
+                    try check(token)
                     ready = false
                     stars = []
                     try update { $0.episodes = [:]; $0.snapshot = nil }
                     throw StarFailure.sessionChanged
                 }
+                try check(token)
                 ready = true
+                guard authenticated else { publish(); return }
                 var next = root
                 Self.mergeGuest(&next, account: accountID)
                 try commit(next)
@@ -357,14 +357,9 @@ final class StarStore {
                 error = nil
                 publish()
             } catch {
-                guard token == generation, !Task.isCancelled else { return }
+                guard token == generation, !Task.isCancelled, !(error is CancellationError) else { return }
+                if error.unauthenticated { publish(); return }
                 if let fence = error.stateFence, state.blocked == nil { try? update { $0.blocked = fence } }
-                if error.unauthenticated {
-                    authenticationPaused = true
-                    ready = false
-                    stars = []
-                    try? update { $0.episodes = [:]; $0.snapshot = nil }
-                }
                 attempts += 1
                 nextAttempt = now().addingTimeInterval(error.retryDelay(failures: attempts))
                 self.error = state.flight != nil || !state.queued.isEmpty ? "Couldn’t sync starred episodes. Your changes are saved on this device." : nil

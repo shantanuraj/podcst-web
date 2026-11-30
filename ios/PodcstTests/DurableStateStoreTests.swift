@@ -6,7 +6,7 @@ import XCTest
     override func setUp() async throws { directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
     override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
     private func store(_ server: StateServer, save: ((Data, URL) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) -> DurableStateStore {
-        DurableStateStore(directory: directory, api: server, save: save, now: now)
+        DurableStateStore(directory: directory, api: server, authority: server, save: save, now: now)
     }
 
     func testImportRetryDeadlinesSurviveRestartWithoutChangingOtherAccountWork() async throws {
@@ -322,21 +322,69 @@ import XCTest
         XCTAssertEqual(api.followBatches.count, 1)
     }
 
-    func testAuthExpiryPausesAndGenerationConflictBlocksWithoutNewStream() async throws {
+    func testSessionEndKeepsTheProjectionAndSendsNothingUntilTheAccountSignsInAgain() async throws {
+        let api = StateServer()
+        var state = store(api)
+        try await state.activate(accountID: "a")
+        try state.setProgress(id: 1, position: 90, event: .checkpoint)
+        try state.setFollow(Podcast(id: 7, feed: "fixture", title: "Fixture"), followed: true)
+        api.status = 401
+        await state.flush()
+        XCTAssertFalse(api.signedIn)
+        XCTAssertTrue(state.verified)
+        XCTAssertEqual(state.position(1)?.positionSeconds, 90)
+        XCTAssertEqual(state.followedIDs, [7])
+        XCTAssertTrue(state.pending)
+        XCTAssertNil(state.error)
+        XCTAssertNil((try savedAccount()["progress"] as? NSDictionary)?["blocked"])
+        api.status = nil
+        let reads = api.reads
+        try state.setProgress(id: 2, position: 12, event: .checkpoint)
+        await state.flush()
+        try await state.refreshProgress(ids: [1, 2])
+        XCTAssertEqual(api.progressBatches.count, 1)
+        XCTAssertTrue(api.followBatches.isEmpty)
+        XCTAssertEqual(api.reads, reads)
+
+        state = store(api)
+        try await state.activate(accountID: "a")
+        XCTAssertTrue(state.verified)
+        XCTAssertEqual(state.position(1)?.positionSeconds, 90)
+        XCTAssertEqual(state.position(2)?.positionSeconds, 12)
+        XCTAssertEqual(state.followedIDs, [7])
+        await state.flush()
+        XCTAssertEqual(api.progressBatches.count, 1)
+        XCTAssertEqual(api.reads, reads)
+
+        api.signedIn = true
+        state.suspend()
+        try await state.activate(accountID: "a")
+        await state.flush()
+        XCTAssertEqual(api.progressBatches.count, 3)
+        XCTAssertEqual(api.progressBatches[0], api.progressBatches[1])
+        XCTAssertEqual(api.progressBatches[2].changes.map { $0.episodeId.value }, ["2"])
+        XCTAssertEqual(api.followBatches.count, 1)
+        XCTAssertFalse(state.pending)
+        XCTAssertNil(state.error)
+    }
+
+    func testSessionEndPausesAndGenerationConflictBlocksWithoutNewStream() async throws {
         let api = StateServer()
         var state = store(api)
         try await state.activate(accountID: "a")
         try state.setProgress(id: 1, position: 90, event: .checkpoint)
         api.status = 401
         await state.flush()
-        XCTAssertFalse(state.verified)
-        XCTAssertNil(state.position(1))
-        api.sessionStatus = 401
-        do { try await state.activate(accountID: "a", verifiedAccountID: "a"); XCTFail("A previously verified session cannot bypass an auth pause") } catch {}
+        XCTAssertTrue(state.verified)
+        XCTAssertEqual(state.position(1)?.positionSeconds, 90)
+        api.sessionStatus = 503
+        state.suspend()
+        do { try await state.activate(accountID: "a"); XCTFail("An account whose session cannot be checked is not verified") } catch {}
         XCTAssertFalse(state.verified)
         XCTAssertEqual(api.progressBatches.count, 1)
         api.sessionStatus = nil
         api.status = nil
+        api.signedIn = true
         api.generation = "27adbd84-d0e4-4e2d-ad9f-b084efee3211"
         state = store(api)
         try await state.activate(accountID: "a")
@@ -359,9 +407,12 @@ import XCTest
         try state.setProgress(id: 1, position: 12, event: .checkpoint)
         api.readStatus = 401
         do { try await state.refreshProgress(ids: [1]); XCTFail("Expired read must fail") } catch {}
-        XCTAssertFalse(state.verified)
+        XCTAssertTrue(state.verified)
+        XCTAssertEqual(state.position(1)?.positionSeconds, 12)
+        api.readStatus = nil
         await state.flush()
         XCTAssertTrue(api.progressBatches.isEmpty)
+        XCTAssertTrue(state.pending)
     }
 
     func testStaleReadAndOrderedResultMismatchCannotConsumeFlightOrFenceIt() async throws {
@@ -513,8 +564,8 @@ import XCTest
             response(#"{"protocol":1,"accountId":"a","generation":"\#(generation)","revision":"\#(revision)","items":[\#(items)]}"#)
         }
         var clock = Date(timeIntervalSince1970: 1_000)
-        let state = DurableStateStore(directory: directory, api: api, now: { clock })
-        try await state.activate(accountID: "a", verifiedAccountID: "a")
+        let state = DurableStateStore(directory: directory, api: api, authority: StateServer(), now: { clock })
+        try await state.activate(accountID: "a")
         try state.setProgress(id: 1, position: 90, event: .played)
 
         ContractURLProtocol.install([snapshot(0), response(#"{"code":"update_required","message":"Update Podcst to keep using this app"}"#, status: 426), snapshot(0)])
@@ -1034,7 +1085,7 @@ import XCTest
     func testProcessRestartWrite() async throws {
         try? FileManager.default.removeItem(at: processDirectory)
         let api = StateServer(); api.loseAck = true
-        let state = DurableStateStore(directory: processDirectory, api: api)
+        let state = DurableStateStore(directory: processDirectory, api: api, authority: api)
         try await state.activate(accountID: "a")
         try state.setProgress(id: 1, position: 90, event: .checkpoint)
         await state.flush()
@@ -1052,7 +1103,7 @@ import XCTest
         guard FileManager.default.fileExists(atPath: pidURL.path) else { throw XCTSkip("Run testProcessRestartWrite in a separate invocation first") }
         XCTAssertNotEqual(try String(contentsOf: pidURL, encoding: .utf8), String(ProcessInfo.processInfo.processIdentifier))
         let api = StateServer()
-        let state = DurableStateStore(directory: processDirectory, api: api)
+        let state = DurableStateStore(directory: processDirectory, api: api, authority: api)
         try await state.activate(accountID: "a")
         XCTAssertEqual(state.position(1)?.positionSeconds, 90)
         await state.flush()
@@ -1062,8 +1113,10 @@ import XCTest
     }
 }
 
-@MainActor private final class StateServer: DurableStateAPI {
+@MainActor private final class StateServer: DurableStateAPI, SessionAuthority {
     var user = "a"
+    var signedIn = true
+    var reads = 0
     var generation = "17adbd84-d0e4-4e2d-ad9f-b084efee3211"
     var position = 0
     var recentIDs: [Int] = []
@@ -1089,13 +1142,19 @@ import XCTest
     var afterFollowRead: ((StateSnapshot<StateFollowItem>) async throws -> StateSnapshot<StateFollowItem>)?
     var progressTransform: ((StateSnapshot<StateProgressItem>) throws -> StateSnapshot<StateProgressItem>)?
     var followTransform: ((StateSnapshot<StateFollowItem>) throws -> StateSnapshot<StateFollowItem>)?
-    func sessionUser() async throws -> User? {
-        if let sessionStatus { throw APIError(statusCode: sessionStatus, message: "Synthetic session failure") }
-        return User(id: user, email: "synthetic@example.invalid")
+    func authenticated(_ accountID: String) async throws -> Bool {
+        if let sessionStatus { throw refusal(sessionStatus, "Synthetic session failure") }
+        guard user == accountID else { throw DurableStateFailure.suspended }
+        return signedIn
+    }
+    private func refusal(_ status: Int, _ message: String) -> APIError {
+        if status == 401 { signedIn = false }
+        return APIError(statusCode: status, message: message)
     }
     func progressState(ids: [Int]?) async throws -> StateSnapshot<StateProgressItem> {
+        reads += 1
         try beforeProgressRead?(ids)
-        if let readStatus { throw APIError(statusCode: readStatus, message: "Synthetic snapshot failure") }
+        if let readStatus { throw refusal(readStatus, "Synthetic snapshot failure") }
         let items = try (ids ?? recentIDs).map { id in
             let progress: StateProgress? = progressRevision == 0 ? nil : StateProgress(positionSeconds: position, completed: completed, revision: try StateID(String(progressRevision)), updatedAtMs: try JSONDecoder().decode(StateTimestamp.self, from: Data("null".utf8)))
             return try JSONDecoder().decode(StateProgressItem.self, from: JSONEncoder().encode(Item(episodeId: StateID(String(id)), progress: progress)))
@@ -1105,6 +1164,7 @@ import XCTest
     }
     private struct Item: Encodable { var episodeId: StateID; var progress: StateProgress?; func encode(to encoder: Encoder) throws { var c = encoder.container(keyedBy: Keys.self); try c.encode(episodeId, forKey: .episodeId); try c.encode(progress, forKey: .progress) }; enum Keys: String, CodingKey { case episodeId, progress } }
     func followState() async throws -> StateSnapshot<StateFollowItem> {
+        reads += 1
         beforeFollowRead?()
         let snapshot = StateSnapshot(protocol: 1, accountId: user, generation: generation, revision: try StateRevision(String(followRevision)), items: try members.sorted().map { StateFollowItem(podcastId: try StateID(String($0)), revision: try StateID(String(max(1, followRevision))), followedAtMs: try JSONDecoder().decode(StateTimestamp.self, from: Data("null".utf8)), availability: .available) })
         let transformed = try followTransform?(snapshot) ?? snapshot
@@ -1115,7 +1175,7 @@ import XCTest
         progressBatches.append(batch)
         beforeProgress?()
         if let failure { throw failure }
-        if let status { throw APIError(statusCode: status, message: "Synthetic failure") }
+        if let status { throw refusal(status, "Synthetic failure") }
         if batch.generation != generation { throw APIError(statusCode: 409, message: "Recovery required", code: "recovery_required") }
         let key = batch.clientId + ":" + batch.sequence.value
         if let ack = progressAcks[key] { return ack }

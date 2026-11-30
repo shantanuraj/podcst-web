@@ -2,10 +2,20 @@ import Foundation
 import Observation
 
 @MainActor
+protocol SessionAuthority: AnyObject {
+    func authenticated(_ accountID: String) async throws -> Bool
+}
+
+struct SignInNotice: Equatable {
+    let email: String
+    let title = "Sign in again"
+    var detail: String { "\(email) was signed out. Downloads and changes stay on this device." }
+}
+
+@MainActor
 @Observable
-public final class SessionStore {
+public final class SessionStore: SessionAuthority {
     public private(set) var user: User?
-    private(set) var verifiedAccountID: String?
     public private(set) var isLoading = true
     public private(set) var error: String?
 
@@ -14,6 +24,14 @@ public final class SessionStore {
     @ObservationIgnored var resumeAccountWork: ((String?) -> Void)?
     var deletionBlocked: ((String) -> Bool)?
     var accountWorkAllowed: Bool { !isLoading && (user.map { deletionBlocked?($0.id) != true } ?? true) }
+    var signInRequired: Bool { user != nil && !api.hasSession }
+    var verifiedAccountID: String? { api.hasSession ? confirmedAccountID : nil }
+    var signInPrompt: SignInNotice? { signInRequired ? user.map { SignInNotice(email: $0.email) } : nil }
+    var signInNotice: SignInNotice? {
+        guard let user, !api.updateRequired, deletionBlocked?(user.id) != true else { return nil }
+        return signInPrompt
+    }
+    private var confirmedAccountID: String?
     private var changingSession = false
     private var restoration: (id: UUID, task: Task<Void, Never>)?
     private let storageURL: URL
@@ -22,19 +40,33 @@ public final class SessionStore {
     public init(api: APIClient, storageURL: URL? = nil) {
         self.api = api
         self.storageURL = storageURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Podcst/session.json")
-        if api.hasSession, let data = try? Data(contentsOf: self.storageURL), let cached = try? JSONDecoder().decode(User.self, from: data) {
+        if let data = try? Data(contentsOf: self.storageURL), let cached = try? JSONDecoder().decode(User.self, from: data) {
             user = cached
             api.restoreAccount(cached.id)
         }
     }
 
+    func authenticated(_ accountID: String) async throws -> Bool {
+        guard !changingSession, accountWorkAllowed else { throw CancellationError() }
+        guard user?.id == accountID else { throw DurableStateFailure.suspended }
+        guard api.hasSession else { return false }
+        if confirmedAccountID == accountID { return true }
+        let confirmed = try await api.sessionUser()
+        guard !changingSession, accountWorkAllowed, user?.id == accountID else { throw CancellationError() }
+        guard let confirmed else { return false }
+        guard confirmed.id == accountID else { throw DurableStateFailure.suspended }
+        confirmedAccountID = accountID
+        return true
+    }
+
     private func updateUser(_ value: User?) async throws {
         if user?.id != value?.id {
             try? FileManager.default.removeItem(at: storageURL)
+            if let value { api.restoreAccount(value.id) }
             try await prepareAccountChange?(value?.id)
         }
         user = value
-        verifiedAccountID = value?.id
+        confirmedAccountID = value?.id
         api.restoreAccount(value?.id)
         if let value, let data = try? JSONEncoder().encode(value) {
             try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -51,6 +83,11 @@ public final class SessionStore {
     public func restore() async {
         guard !changingSession else { return }
         if let restoration { await restoration.task.value; return }
+        guard !signInRequired else {
+            isLoading = false
+            resumeWork()
+            return
+        }
         let id = UUID()
         isLoading = true
         let task = Task { [weak self] in
@@ -62,16 +99,11 @@ public final class SessionStore {
             do {
                 let value = try await self.api.sessionUser()
                 try Task.checkCancellation()
-                try await self.updateUser(value)
-                if self.user == nil { self.api.clearSession() }
+                if let value { try await self.updateUser(value) }
                 self.error = nil
             } catch let failure {
                 guard !Task.isCancelled else { return }
-                if let failure = failure as? APIError, [401, 403].contains(failure.statusCode) {
-                    try? await self.updateUser(nil)
-                    self.api.clearSession()
-                }
-                self.error = failure.localizedDescription
+                self.error = failure.unauthenticated ? nil : failure.localizedDescription
             }
         }
         restoration = (id, task)
@@ -100,7 +132,7 @@ public final class SessionStore {
     }
 
     func resumeAfterDeletionCancellation(account: String) {
-        if verifiedAccountID == account { resumeWork() }
+        if user?.id == account { resumeWork() }
     }
 
     func forgetDeletedAccount(_ account: String) async throws {
@@ -121,29 +153,23 @@ public final class SessionStore {
     }
 
     public func signIn(email: String, code: String) async {
-        guard !changingSession else { return }
-        suspendAccountWork?()
-        changingSession = true
-        isLoading = true
-        defer { changingSession = false; isLoading = false; resumeWork() }
-        await cancelRestoration()
-        do {
-            try await updateUser(api.signIn(email: email, code: code))
-            error = nil
-        } catch let failure {
-            error = failure.localizedDescription
-        }
+        await signIn { try await self.api.signIn(email: email, code: code) }
     }
 
     public func signInWithPasskey(email: String? = nil) async {
+        await signIn { try await self.api.signInWithPasskey(email: email) }
+    }
+
+    private func signIn(_ authenticate: () async throws -> User) async {
         guard !changingSession else { return }
         suspendAccountWork?()
         changingSession = true
         isLoading = true
         defer { changingSession = false; isLoading = false; resumeWork() }
         await cancelRestoration()
+        confirmedAccountID = nil
         do {
-            try await updateUser(api.signInWithPasskey(email: email))
+            try await updateUser(authenticate())
             error = nil
         } catch let failure {
             error = failure.localizedDescription
@@ -153,7 +179,7 @@ public final class SessionStore {
     public func registerPasskey() async {
         do {
             try await api.registerPasskey()
-            try await updateUser(api.sessionUser())
+            if let value = try await api.sessionUser() { try await updateUser(value) }
             error = nil
         } catch let failure {
             error = failure.localizedDescription

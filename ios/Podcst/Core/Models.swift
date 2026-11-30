@@ -272,6 +272,8 @@ public struct APIError: Error, Codable, LocalizedError, Sendable {
     }
 
     public var errorDescription: String? { message }
+
+    static let authenticationRequired = APIError(statusCode: 401, message: "Authentication required")
 }
 
 struct StarLists: Sendable {

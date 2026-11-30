@@ -39,7 +39,7 @@ final class AppModel {
         self.library = library
         let media = MediaStore(accountID: session.user?.id, rootURL: directory?.appendingPathComponent("Media", isDirectory: true), downloadConfiguration: downloadConfiguration)
         self.media = media
-        let stars = StarStore(accountID: session.user?.id, directory: directory?.appendingPathComponent("EpisodeLists", isDirectory: true), api: api)
+        let stars = StarStore(accountID: session.user?.id, directory: directory?.appendingPathComponent("EpisodeLists", isDirectory: true), api: api, authority: session)
         self.stars = stars
         let routing = RoutingAudioTransport(media: media)
         let chapterLoader: (@MainActor (Episode) async -> ChapterMetadata?)?

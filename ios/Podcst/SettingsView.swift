@@ -29,7 +29,7 @@ struct SettingsView: View {
             List {
                 Group {
                 Section {
-                    AccountCard(user: session.user) { showingLogin = true }
+                    AccountCard(user: session.user, prompt: session.signInPrompt) { showingLogin = true }
                         .listRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
                 }
                 Section {
@@ -39,15 +39,17 @@ struct SettingsView: View {
                 }
                 if let user = session.user {
                     Section {
-                        if let passkeys = account.account?.passkeys, !passkeys.isEmpty {
-                            ForEach(passkeys) { passkey in
-                                PasskeyRow(passkey: passkey) { removing = passkey }
-                            }
-                        } else if user.hasPasskey {
-                            LabeledContent("Passkey", value: "On")
-                        } else {
-                            Button("Add a passkey") {
-                                Task { await session.registerPasskey() }
+                        if !session.signInRequired {
+                            if let passkeys = account.account?.passkeys, !passkeys.isEmpty {
+                                ForEach(passkeys) { passkey in
+                                    PasskeyRow(passkey: passkey) { removing = passkey }
+                                }
+                            } else if user.hasPasskey {
+                                LabeledContent("Passkey", value: "On")
+                            } else {
+                                Button("Add a passkey") {
+                                    Task { await session.registerPasskey() }
+                                }
                             }
                         }
                         Button("Sign out") {
@@ -295,6 +297,7 @@ private struct PasskeyRow: View {
 
 private struct AccountCard: View {
     let user: User?
+    let prompt: SignInNotice?
     let signIn: () -> Void
 
     var body: some View {
@@ -308,9 +311,16 @@ private struct AccountCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(user.email)
                         .font(.sans(.subheadline).weight(.medium))
-                    Text(user.hasPasskey ? "Signed in with a passkey" : "Subscriptions and progress sync across devices")
+                    Text(prompt?.detail ?? (user.hasPasskey ? "Signed in with a passkey" : "Subscriptions and progress sync across devices"))
                         .font(.sans(.caption))
                         .foregroundStyle(PodcstPalette.tertiary)
+                    if let prompt {
+                        Button(prompt.title, action: signIn)
+                            .font(.sans(.subheadline).weight(.medium))
+                            .foregroundStyle(PodcstPalette.accent)
+                            .buttonStyle(.borderless)
+                            .padding(.top, 6)
+                    }
                 }
             }
         } else {
@@ -472,7 +482,7 @@ struct LoginView: View {
                             isWorking = true
                             await session.signInWithPasskey(email: trimmedEmail.isEmpty ? nil : trimmedEmail)
                             isWorking = false
-                            if session.user != nil { dismiss() }
+                            if session.verifiedAccountID != nil { dismiss() }
                         }
                     } label: {
                         Label("Use a passkey", systemImage: "person.badge.key")
@@ -532,6 +542,7 @@ struct LoginView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .podcstPage()
+            .onAppear { if email.isEmpty, let remembered = session.user?.email { email = remembered } }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Cancel") { dismiss() }
@@ -546,7 +557,7 @@ struct LoginView: View {
         defer { isWorking = false }
         if codeSent {
             await session.signIn(email: trimmedEmail, code: code)
-            if session.user != nil { dismiss() }
+            if session.verifiedAccountID != nil { dismiss() }
         } else {
             await session.sendCode(email: trimmedEmail)
             if session.error == nil {
@@ -574,9 +585,11 @@ struct AccountDeletionView: View {
                         .font(.footnote)
                     Link("Data retention details", destination: URL(string: "https://www.podcst.app/privacy#deletion")!)
                 }
-                if let user = session.user, !deletion.blocked(user.id) {
-                    Button("Send deletion code") { Task { await deletion.prepare(account: user.id) } }
-                } else if session.user == nil {
+                if let user = session.user, !session.signInRequired {
+                    if !deletion.blocked(user.id) {
+                        Button("Send deletion code") { Task { await deletion.prepare(account: user.id) } }
+                    }
+                } else {
                     Button("Sign in to delete your account") { showingLogin = true }
                 }
                 ForEach(deletion.records) { record in

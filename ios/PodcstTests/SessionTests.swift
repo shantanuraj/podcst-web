@@ -627,21 +627,82 @@ final class SessionTests: XCTestCase {
         XCTAssertNil(fixture.session.error)
     }
 
-    func testAuthoritativeSessionExpiryClearsCachedAccountAfterResourceRetirement() async throws {
+    func testRefusedSessionKeepsTheRememberedAccountAndItsResources() async throws {
         let fixture = try fixture(status: 401)
         defer { fixture.cleanUp() }
         let session = SessionStore(api: fixture.api, storageURL: fixture.url)
-        var retired = false
-        session.prepareAccountChange = { id in
-            XCTAssertNil(id)
-            XCTAssertEqual(session.user?.id, "listener")
-            retired = true
-        }
+        session.suspendAccountWork = { XCTFail("A session that ends without the user asking must not suspend the account") }
+        session.prepareAccountChange = { _ in XCTFail("A session that ends without the user asking must not retire the account") }
+        var resumed: [String?] = []
+        session.resumeAccountWork = { resumed.append($0) }
         await session.restore()
-        XCTAssertTrue(retired)
-        XCTAssertNil(session.user)
+        XCTAssertEqual(session.user?.id, "listener")
+        XCTAssertEqual(fixture.api.accountID, "listener")
+        XCTAssertTrue(session.signInRequired)
+        XCTAssertNil(session.verifiedAccountID)
+        XCTAssertEqual(session.signInNotice, SignInNotice(email: "listener@example.test"))
         XCTAssertFalse(fixture.api.hasSession)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.url.path))
+        XCTAssertNil(fixture.keychain.read())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.url.path))
+        XCTAssertTrue(session.accountWorkAllowed)
+        XCTAssertNil(session.error)
+        XCTAssertEqual(resumed, ["listener"])
+    }
+
+    func testRefusalSpeaksOnlyForTheCredentialTheRequestCarried() async throws {
+        let credentials = MemorySessionCredentials()
+        credentials.write("old-session")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [GuestLibraryURLProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://fence.example.test")!, session: URLSession(configuration: configuration), keychain: credentials)
+        api.restoreAccount("listener")
+        defer { api.clearSession(); GuestLibraryURLProtocol.handler = nil }
+        let started = expectation(description: "Request with the old credential started")
+        var pending: GuestLibraryRequest?
+        GuestLibraryURLProtocol.handler = { request in
+            if request.request.url?.path == "/api/auth/session" {
+                try request.respond(["user": User(id: "listener", email: "listener@example.test")])
+            } else {
+                XCTAssertEqual(request.request.value(forHTTPHeaderField: "Cookie"), "session=old-session")
+                pending = request
+                started.fulfill()
+            }
+        }
+        let progress = Task { try await api.currentProgress() }
+        await fulfillment(of: [started], timeout: 2)
+        _ = try await api.sessionUser()
+        XCTAssertEqual(credentials.read(), "listener-session")
+        let refusal = Data(#"{"code":"unauthenticated","message":"Unauthorized"}"#.utf8)
+        try XCTUnwrap(pending).respondHTTP(401, refusal, [:])
+        do {
+            _ = try await progress.value
+            XCTFail("A refused request cannot succeed")
+        } catch {
+            XCTAssertTrue(error.unauthenticated)
+        }
+        XCTAssertEqual(credentials.read(), "listener-session")
+        XCTAssertTrue(api.hasSession)
+
+        GuestLibraryURLProtocol.handler = { request in
+            XCTAssertEqual(request.request.value(forHTTPHeaderField: "Cookie"), "session=listener-session")
+            request.respondHTTP(401, refusal, [:])
+        }
+        do {
+            _ = try await api.currentProgress()
+            XCTFail("A refused request cannot succeed")
+        } catch {
+            XCTAssertTrue(error.unauthenticated)
+        }
+        XCTAssertNil(credentials.read())
+        XCTAssertFalse(api.hasSession)
+        XCTAssertEqual(api.accountID, "listener")
+        GuestLibraryURLProtocol.handler = { _ in XCTFail("A required route was called without a credential") }
+        do {
+            _ = try await api.currentProgress()
+            XCTFail("A required route cannot succeed without a credential")
+        } catch {
+            XCTAssertTrue(error.unauthenticated)
+        }
     }
 
     func testSignOutCancelsAnUnresponsiveStartupRestore() async throws {
@@ -658,13 +719,17 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(session.isLoading)
     }
 
-    func testUserSnapshotAloneDoesNotRestoreAuthentication() throws {
+    func testUserSnapshotWithoutACredentialRestoresTheAccountAsSignInRequired() throws {
         let fixture = try fixture()
         defer { fixture.cleanUp() }
         fixture.keychain.delete()
         let api = APIClient(keychain: fixture.keychain)
-        XCTAssertNil(SessionStore(api: api, storageURL: fixture.url).user)
-        XCTAssertNil(api.accountID)
+        let session = SessionStore(api: api, storageURL: fixture.url)
+        XCTAssertEqual(session.user?.id, "listener")
+        XCTAssertEqual(api.accountID, "listener")
+        XCTAssertFalse(api.hasSession)
+        XCTAssertTrue(session.signInRequired)
+        XCTAssertNil(session.verifiedAccountID)
     }
 
     func testLibraryWaitsForAccountRestoreWhenOnlyCredentialsRemain() async throws {
@@ -1026,7 +1091,7 @@ final class SessionTests: XCTestCase {
             try request.respond(["user": User(id: "listener", email: "listener@example.test")])
         }
         await fixture.session.restore()
-        try await library.durable.activate(accountID: "listener", verifiedAccountID: "listener")
+        try await library.durable.activate(accountID: "listener")
         var offlineRequests = 0
         GuestLibraryURLProtocol.handler = { request in
             XCTAssertEqual(request.request.httpMethod, "PUT")
@@ -1152,7 +1217,7 @@ final class SessionTests: XCTestCase {
             try request.respond(["user": User(id: "first", email: "listener@example.test")])
         }
         await fixture.session.restore()
-        try await library.durable.activate(accountID: "first", verifiedAccountID: "first")
+        try await library.durable.activate(accountID: "first")
         GuestLibraryURLProtocol.handler = { request in
             request.fail(URLError(.notConnectedToInternet))
         }
@@ -1553,7 +1618,7 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(fixture.library.progress(for: episode)?.completed, false)
             XCTAssertNil(fixture.library.continuingEpisode(episode, position: 120))
             let restored = LibraryStore(api: fixture.api, session: fixture.session, defaults: fixture.defaults, progressDirectory: fixture.url.appendingPathExtension("progress"))
-            try await restored.durable.activate(accountID: "listener", verifiedAccountID: "listener")
+            try await restored.durable.activate(accountID: "listener")
             XCTAssertNil(restored.continuingEpisode(episode, position: 120))
             XCTAssertEqual(restored.progress(for: episode)?.position, 0)
         }
@@ -1700,7 +1765,7 @@ final class SessionTests: XCTestCase {
         }
         await fixture.session.restore()
         let library = LibraryStore(api: fixture.api, session: fixture.session, defaults: fixture.defaults, progressDirectory: fixture.url.appendingPathExtension("progress"))
-        try await library.durable.activate(accountID: "listener", verifiedAccountID: "listener")
+        try await library.durable.activate(accountID: "listener")
         return GuestLibraryFixture(api: fixture.api, session: fixture.session, library: library, defaults: fixture.defaults, defaultsName: fixture.defaultsName, url: fixture.url)
     }
 
@@ -1811,7 +1876,11 @@ private struct GuestLibraryRequest: Sendable {
         } else if let podcasts = value as? [Podcast], request.url?.path == "/api/subscriptions" {
             data = try encoder.encode(podcasts.map { original in var podcast = original; podcast.freshness = podcast.freshness ?? fixtureFreshness; return podcast })
         }
-        if let object = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? [String: Any], let user = object["user"] as? [String: Any], let id = user["id"] as? String { GuestLibraryURLProtocol.stateAccountID = id }
+        var headers = headers
+        if let object = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? [String: Any], let user = object["user"] as? [String: Any], let id = user["id"] as? String {
+            GuestLibraryURLProtocol.stateAccountID = id
+            headers["Set-Cookie"] = "session=\(id)-session; Path=/; HttpOnly"
+        }
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if request.url?.path == "/api/progress", request.httpMethod == "PUT" {
             let body: Data

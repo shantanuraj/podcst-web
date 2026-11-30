@@ -11,7 +11,8 @@ struct SearchView: View {
     @State private var showingLogin = false
     @State private var error: String?
 
-    private var searchIdentity: String { "\(session.user?.id ?? "guest")\u{001F}\(session.isLoading)\u{001F}\(region)\u{001F}\(term)" }
+    private var searchIdentity: String { "\(session.user?.id ?? "guest")\u{001F}\(session.isLoading)\u{001F}\(signedOut)\u{001F}\(region)\u{001F}\(term)" }
+    private var signedOut: Bool { session.user == nil || session.signInRequired }
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var recent: [String] { recentStorage.split(separator: "\n").map(String.init) }
@@ -26,7 +27,7 @@ struct SearchView: View {
                     FeedHint(isFeed: isFeedInput)
                         .padding(.bottom, 22)
                 }
-                if isFeedInput && session.user == nil {
+                if isFeedInput && signedOut {
                     Button("Sign in to open an RSS link") { showingLogin = true }
                         .padding(.bottom, 16)
                 }
@@ -93,7 +94,7 @@ struct SearchView: View {
 
     private func search(_ term: String, identity: String) async {
         guard !term.isEmpty, !session.isLoading, identity == searchIdentity,
-              !isFeedInput || session.user != nil else { return }
+              !isFeedInput || !signedOut else { return }
         isSearching = true
         defer { if identity == searchIdentity { isSearching = false } }
         do {

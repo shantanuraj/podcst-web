@@ -830,6 +830,7 @@ final class ContractCredentials: SessionCredentialStore {
 struct ContractResponse: Sendable {
     let status: Int
     let data: Data
+    var headers: [String: String] = [:]
 }
 
 final class ContractURLProtocol: URLProtocol {
@@ -867,7 +868,7 @@ final class ContractURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
         }
-        let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: nil, headerFields: response.headers.merging(["Content-Type": "application/json"]) { header, _ in header })!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: response.data)
         client?.urlProtocolDidFinishLoading(self)

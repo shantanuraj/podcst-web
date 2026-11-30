@@ -75,10 +75,14 @@ final class AccountDeletionTests: XCTestCase {
         await store.cancel(account: "a")
         XCTAssertTrue(store.records.isEmpty)
         ContractURLProtocol.install([prepared(), response("{}", status: 401)])
+        session.deletionBlocked = { [store] in store?.blocked($0) ?? true }
         await store.prepare(account: "a")
         await store.submit(account: "a", code: "123456")
         await store.cancel(account: "a")
         XCTAssertEqual(store.records.first?.outcome, .unknown)
+        XCTAssertEqual(session.user?.id, "a")
+        XCTAssertTrue(session.signInRequired)
+        XCTAssertNil(session.signInNotice)
     }
 
     func testWrongAccountAndCorruptStorageAreRefused() async throws {
@@ -111,7 +115,19 @@ final class AccountDeletionTests: XCTestCase {
         await store.submit(account: "a", code: "123456")
         await store.prepare(account: "a")
         XCTAssertEqual(store.records.first?.outcome, .unknown)
-        ContractURLProtocol.install([prepared()])
+        XCTAssertTrue(session.signInRequired)
+        ContractURLProtocol.install([])
+        await store.prepare(account: "a")
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.records.first?.outcome, .unknown)
+        XCTAssertTrue(ContractURLProtocol.requests().isEmpty)
+        ContractURLProtocol.install([
+            ContractResponse(status: 200, data: Data(#"{"verified":true}"#.utf8), headers: ["Set-Cookie": "session=renewed-session; Path=/; HttpOnly"]),
+            response(#"{"user":{"id":"a","email":"a@example.test","hasPasskey":false}}"#),
+            prepared(),
+        ])
+        await session.signIn(email: "a@example.test", code: "123456")
+        XCTAssertFalse(session.signInRequired)
         await store.prepare(account: "a")
         XCTAssertNil(store.error)
         XCTAssertNil(store.records.first?.outcome)

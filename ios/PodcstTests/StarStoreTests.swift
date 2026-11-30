@@ -117,13 +117,13 @@ final class StarStoreTests: XCTestCase {
         offline.star(starEpisode(1))
         let api = StarServer()
         api.loseReply = true
-        let first = StarStore(accountID: "owner", directory: directory, api: api)
+        let first = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await first.refresh()
         XCTAssertTrue(first.pending)
         XCTAssertEqual(api.sent.count, 1)
         api.members.items = []
         api.members.revision = "2"
-        let restored = StarStore(accountID: "owner", directory: directory, api: api)
+        let restored = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await restored.refresh()
         XCTAssertEqual(api.sent.count, 2)
         XCTAssertEqual(api.sent[0], api.sent[1])
@@ -136,12 +136,12 @@ final class StarStoreTests: XCTestCase {
         offline.star(starEpisode(1))
         let api = StarServer()
         api.failSnapshot = true
-        let first = StarStore(accountID: "owner", directory: directory, api: api)
+        let first = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await first.refresh()
         XCTAssertEqual(first.stars.map(\.id), [1])
         XCTAssertTrue(first.pending)
         api.failSnapshot = false
-        let restored = StarStore(accountID: "owner", directory: directory, api: api)
+        let restored = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await restored.refresh()
         XCTAssertEqual(api.sent.count, 1)
         XCTAssertFalse(restored.pending)
@@ -154,13 +154,13 @@ final class StarStoreTests: XCTestCase {
             StarStore(accountID: "owner", directory: directory).star(starEpisode(1))
             let api = StarServer()
             api.failure = APIError(statusCode: 200, message: "State stream is blocked", code: code)
-            let first = StarStore(accountID: "owner", directory: directory, api: api)
+            let first = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
             await first.refresh()
             XCTAssertTrue(first.pending)
             XCTAssertNotNil(first.error)
             XCTAssertEqual(try savedScope()["blocked"] as? String, code)
             api.failure = nil
-            let restored = StarStore(accountID: "owner", directory: directory, api: api)
+            let restored = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
             await restored.refresh()
             XCTAssertEqual(api.sent.count, 1)
             XCTAssertTrue(restored.pending)
@@ -187,7 +187,7 @@ final class StarStoreTests: XCTestCase {
             let api = StarServer()
             api.failure = refusal
             var clock = Date(timeIntervalSince1970: 1_000)
-            let stars = StarStore(accountID: "owner", directory: directory, api: api, now: { clock })
+            let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api, now: { clock })
             await stars.refresh()
             XCTAssertEqual(api.sent.count, 1, "\(refusal)")
             XCTAssertTrue(stars.pending)
@@ -214,7 +214,7 @@ final class StarStoreTests: XCTestCase {
         let api = StarServer()
         api.failure = APIError(statusCode: 503, message: "State unavailable", code: "unavailable")
         var clock = Date(timeIntervalSince1970: 1_000)
-        let stars = StarStore(accountID: "owner", directory: directory, api: api, now: { clock })
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api, now: { clock })
         for (wait, sent) in [(0.0, 1), (1.5, 1), (0.5, 2), (3.5, 2), (0.5, 3), (7.5, 3), (0.5, 4)] {
             clock += wait
             await stars.poll()
@@ -238,7 +238,7 @@ final class StarStoreTests: XCTestCase {
     func testIdleRefreshFollowsTheContractCadence() async {
         let api = StarServer()
         var clock = Date(timeIntervalSince1970: 1_000)
-        let stars = StarStore(accountID: "owner", directory: directory, api: api, now: { clock })
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api, now: { clock })
         await stars.poll()
         XCTAssertEqual(api.reads, 1)
         clock += ClientRules.current.sync.idleRefreshSeconds - 1
@@ -259,13 +259,13 @@ final class StarStoreTests: XCTestCase {
         let api = StarServer()
         api.notFound = true
         api.failSnapshot = true
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await stars.refresh()
         XCTAssertTrue(stars.stars.isEmpty)
         XCTAssertNotNil(stars.error)
         XCTAssertTrue(stars.pending)
         api.failSnapshot = false
-        let restored = StarStore(accountID: "owner", directory: directory, api: api)
+        let restored = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await restored.refresh()
         XCTAssertTrue(restored.stars.isEmpty)
         XCTAssertFalse(restored.pending)
@@ -275,7 +275,7 @@ final class StarStoreTests: XCTestCase {
     func testUnavailableMembershipsInvalidateMetadataAtTheSameRevision() async {
         StarStore(accountID: "owner", directory: directory).star(starEpisode(1))
         let api = StarServer()
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await stars.refresh()
         XCTAssertEqual(stars.episodes.map(\.id), [1])
         api.members.items[0].availability = .unavailable
@@ -289,12 +289,12 @@ final class StarStoreTests: XCTestCase {
         StarStore(accountID: "owner", directory: directory).star(starEpisode(1))
         let api = StarServer()
         api.snapshotRevision = "0"
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await stars.refresh()
         XCTAssertTrue(stars.pending)
         XCTAssertEqual(stars.stars.map(\.id), [1])
         api.snapshotRevision = nil
-        let restored = StarStore(accountID: "owner", directory: directory, api: api)
+        let restored = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await restored.refresh()
         XCTAssertFalse(restored.pending)
         XCTAssertEqual(api.sent.count, 1)
@@ -309,7 +309,7 @@ final class StarStoreTests: XCTestCase {
             arrived.fulfill()
             await withCheckedContinuation { release = $0 }
         }
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         let sending = Task { await stars.refresh() }
         await fulfillment(of: [arrived], timeout: 2)
         XCTAssertTrue(stars.unstar(starEpisode(1)))
@@ -331,7 +331,7 @@ final class StarStoreTests: XCTestCase {
             arrived.fulfill()
             await withCheckedContinuation { release = $0 }
         }
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         let loading = Task { await stars.refresh() }
         await fulfillment(of: [arrived], timeout: 2)
         try stars.switchAccount(to: "other")
@@ -346,17 +346,18 @@ final class StarStoreTests: XCTestCase {
         StarStore(directory: directory).star(starEpisode(1))
         let api = StarServer()
         api.user = "other"
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await stars.refresh()
         XCTAssertTrue(api.sent.isEmpty)
         XCTAssertFalse(stars.ready)
         XCTAssertEqual(StarStore(directory: directory).stars.map(\.id), [1])
     }
 
-    func testAuthenticationMustFinishBeforeTheNewScopeIsVisibleOrSends() async throws {
+    func testSessionChangeMustFinishBeforeTheNewScopeIsVisibleOrSends() async throws {
         let api = StarServer()
-        let stars = StarStore(directory: directory, api: api)
+        let stars = StarStore(directory: directory, api: api, authority: api)
         stars.star(starEpisode(1))
+        api.changingSession = true
         try stars.switchAccount(to: "owner", activate: false)
         await stars.refresh()
         XCTAssertFalse(stars.ready)
@@ -364,29 +365,64 @@ final class StarStoreTests: XCTestCase {
         XCTAssertTrue(api.sent.isEmpty)
         stars.resume(accountID: "other")
         await stars.refresh()
+        XCTAssertFalse(stars.ready)
         XCTAssertTrue(api.sent.isEmpty)
+        api.changingSession = false
         stars.resume(accountID: "owner")
         await stars.refresh()
         XCTAssertTrue(stars.ready)
         XCTAssertEqual(stars.stars.map(\.id), [1])
     }
 
-    func testExpiredSessionHidesMetadataButKeepsTheExactAccountBatch() async {
-        StarStore(accountID: "owner", directory: directory).star(starEpisode(1))
+    func testSuspendedGuestStarsStayHiddenUntilResumed() async {
         let api = StarServer()
-        api.status = 401
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(directory: directory, api: api, authority: api)
+        stars.star(starEpisode(1))
+        stars.suspend()
         await stars.refresh()
         XCTAssertFalse(stars.ready)
         XCTAssertTrue(stars.stars.isEmpty)
+        stars.resume(accountID: nil)
+        XCTAssertTrue(stars.ready)
+        XCTAssertEqual(stars.stars.map(\.id), [1])
+        XCTAssertTrue(api.sent.isEmpty)
+    }
+
+    func testSessionEndKeepsStarredVisibleAndSendsTheExactBatchAfterSignIn() async {
+        StarStore(accountID: "owner", directory: directory).star(starEpisode(1))
+        let api = StarServer()
+        api.status = 401
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
+        await stars.refresh()
+        XCTAssertFalse(api.signedIn)
+        XCTAssertTrue(stars.ready)
+        XCTAssertEqual(stars.stars.map(\.id), [1])
+        XCTAssertEqual(stars.episodes.map(\.id), [1])
         XCTAssertTrue(stars.pending)
+        XCTAssertNil(stars.error)
         XCTAssertTrue(StarStore(directory: directory).stars.isEmpty)
         api.status = nil
-        let restored = StarStore(accountID: "owner", directory: directory, api: api)
-        await restored.refresh()
-        XCTAssertEqual(api.sent.count, 2)
+        let reads = api.reads
+        XCTAssertTrue(stars.star(starEpisode(2)))
+        await stars.retry()
+        XCTAssertEqual(api.sent.count, 1)
+        XCTAssertEqual(api.reads, reads)
+
+        let relaunched = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
+        XCTAssertEqual(Set(relaunched.stars.map(\.id)), [1, 2])
+        await relaunched.refresh()
+        XCTAssertTrue(relaunched.ready)
+        XCTAssertEqual(Set(relaunched.stars.map(\.id)), [1, 2])
+        XCTAssertEqual(api.sent.count, 1)
+        XCTAssertEqual(api.reads, reads)
+
+        api.signedIn = true
+        await relaunched.refresh()
+        XCTAssertEqual(api.sent.count, 3)
         XCTAssertEqual(api.sent[0], api.sent[1])
-        XCTAssertFalse(restored.pending)
+        XCTAssertEqual(api.sent[2].changes, [ListChange(op: .add, episodeId: 2)])
+        XCTAssertFalse(relaunched.pending)
+        XCTAssertEqual(Set(relaunched.stars.map(\.id)), [1, 2])
     }
 
     func testNumericFrozenBridgeRetainsSourceAndAcceptedAckAcrossConversionFailure() async throws {
@@ -394,7 +430,7 @@ final class StarStoreTests: XCTestCase {
         let offline = StarStore(accountID: "owner", directory: directory)
         offline.star(starEpisode(1))
         api.failSnapshot = true
-        await StarStore(accountID: "owner", directory: directory, api: api).refresh()
+        await StarStore(accountID: "owner", directory: directory, api: api, authority: api).refresh()
         let activated = directory.appendingPathComponent("lists-v1.json")
         var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: activated)) as? [String: Any])
         let key = MediaKey.scope("owner")
@@ -411,12 +447,12 @@ final class StarStoreTests: XCTestCase {
         let source = directory.appendingPathComponent("lists.json")
         try original.write(to: source)
         try FileManager.default.removeItem(at: activated)
-        let denied = StarStore(accountID: "owner", directory: directory, api: api, save: { _, _ in throw CocoaError(.fileWriteNoPermission) })
+        let denied = StarStore(accountID: "owner", directory: directory, api: api, authority: api, save: { _, _ in throw CocoaError(.fileWriteNoPermission) })
         XCTAssertFalse(denied.ready)
         XCTAssertEqual(try Data(contentsOf: source), original)
         api.failSnapshot = false
         api.members.items = []; api.members.revision = "2"
-        let migrated = StarStore(accountID: "owner", directory: directory, api: api)
+        let migrated = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await migrated.refresh()
         XCTAssertEqual(api.bridged.count, 1)
         XCTAssertNil(api.bridged[0].scope)
@@ -425,13 +461,13 @@ final class StarStoreTests: XCTestCase {
         XCTAssertFalse(migrated.pending)
         XCTAssertTrue(migrated.stars.isEmpty)
         XCTAssertEqual(try Data(contentsOf: source), original)
-        await StarStore(accountID: "owner", directory: directory, api: api).refresh()
+        await StarStore(accountID: "owner", directory: directory, api: api, authority: api).refresh()
         XCTAssertEqual(api.bridged.count, 1)
     }
 
     func testCanonicalIDsAboveDoubleRangeUseNewScopedBatch() async throws {
         let api = StarServer()
-        let state = StarStore(accountID: "owner", directory: directory, api: api)
+        let state = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         XCTAssertTrue(state.star(starEpisode(9_007_199_254_740_993)))
         await state.refresh()
         XCTAssertEqual(api.sent.first?.changes.first?.episodeId, 9_007_199_254_740_993)
@@ -449,13 +485,13 @@ final class StarStoreTests: XCTestCase {
         let source = directory.appendingPathComponent("lists.json")
         let bytes = try JSONSerialization.data(withJSONObject: archive)
         try DurableStateStore.protectedWrite(bytes, source)
-        let state = StarStore(accountID: "owner", directory: directory, api: api)
+        let state = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await state.refresh()
         XCTAssertTrue(state.pending)
         XCTAssertNotNil(state.error)
         XCTAssertEqual(api.bridged, [batch])
         XCTAssertTrue(api.sent.isEmpty)
-        await StarStore(accountID: "owner", directory: directory, api: api).refresh()
+        await StarStore(accountID: "owner", directory: directory, api: api, authority: api).refresh()
         XCTAssertEqual(api.bridged.count, 1)
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
@@ -474,7 +510,7 @@ final class StarStoreTests: XCTestCase {
             ListMembership(episodeId: 19302, addedAt: 2, availability: .available),
             ListMembership(episodeId: 19311, addedAt: 1, availability: .available),
         ])
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         XCTAssertNotNil(stars.error)
         await stars.refresh()
         XCTAssertNil(stars.error)
@@ -491,7 +527,7 @@ final class StarStoreTests: XCTestCase {
 
     func testPendingWorkIsNotCarriedIntoARotatedGeneration() async throws {
         let api = StarServer()
-        let stars = StarStore(accountID: "owner", directory: directory, api: api)
+        let stars = StarStore(accountID: "owner", directory: directory, api: api, authority: api)
         await stars.refresh()
         api.generation = "27adbd84-d0e4-4e2d-ad9f-b084efee3211"
         stars.star(starEpisode(1))
@@ -519,9 +555,11 @@ private func starEpisode(_ id: Int) -> Episode {
 }
 
 @MainActor
-private final class StarServer: StarAPI {
+private final class StarServer: StarAPI, SessionAuthority {
     let id = "0c339753-cb50-477c-843e-e641b414a060"
     var user = "owner"
+    var signedIn = true
+    var changingSession = false
     var generation = "17adbd84-d0e4-4e2d-ad9f-b084efee3211"
     var members = ListSnapshot(listId: "0c339753-cb50-477c-843e-e641b414a060", revision: "0", items: [])
     var sent: [ListBatch] = []
@@ -537,7 +575,11 @@ private final class StarServer: StarAPI {
     var beforeChange: (() async -> Void)?
     var beforeSnapshot: (() async -> Void)?
 
-    func sessionUser() async throws -> User? { User(id: user, email: "\(user)@example.invalid") }
+    func authenticated(_ accountID: String) async throws -> Bool {
+        guard !changingSession else { throw CancellationError() }
+        guard user == accountID else { throw DurableStateFailure.suspended }
+        return signedIn
+    }
     var scope: StateScope { StateScope(accountId: user, generation: generation) }
     func lists() async throws -> StarLists {
         reads += 1
@@ -563,7 +605,10 @@ private final class StarServer: StarAPI {
         sent.append(batch)
         await beforeChange?()
         if let failure { throw failure }
-        if let status { throw APIError(statusCode: status, message: "Request rejected") }
+        if let status {
+            if status == 401 { signedIn = false }
+            throw APIError(statusCode: status, message: "Request rejected")
+        }
         let key = "\(batch.clientId):\(batch.sequence)"
         if let result = accepted[key] { return result }
         for change in batch.changes {

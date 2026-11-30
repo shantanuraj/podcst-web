@@ -47,7 +47,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(transport.playCount, 0)
     }
 
-    func testCarPlayStartupRetiresCachedAccountQueueWhenSessionExpired() async throws {
+    func testCarPlayStartupKeepsCachedAccountQueueWhenSessionExpired() async throws {
         let (model, transport) = try fixture(cachedUser: User(id: "previous-account", email: "fixture@example.test"))
         let episode = Episode(id: 42, guid: "private", feed: "https://example.test/private", title: "Private", file: EpisodeFile(url: "https://example.test/private.mp3"), isPrivate: true)
         model.playback.restore(episode, at: 10)
@@ -55,12 +55,16 @@ final class AppModelTests: XCTestCase {
 
         await model.start()
 
-        XCTAssertNil(model.session.user)
-        XCTAssertNil(model.media.accountID)
-        XCTAssertNil(model.stars.accountID)
-        XCTAssertTrue(model.playback.queue.isEmpty)
-        XCTAssertTrue(model.library.podcasts.isEmpty)
+        XCTAssertEqual(model.session.user?.id, "previous-account")
+        XCTAssertTrue(model.session.signInRequired)
+        XCTAssertEqual(model.session.signInNotice, SignInNotice(email: "fixture@example.test"))
+        XCTAssertEqual(model.media.accountID, "previous-account")
+        XCTAssertEqual(model.stars.accountID, "previous-account")
+        XCTAssertEqual(model.playback.queue, [episode])
+        XCTAssertEqual(model.playback.currentTime, 10)
+        XCTAssertTrue(model.library.hasLoaded)
         XCTAssertEqual(transport.playCount, 0)
+        XCTAssertEqual(ContractURLProtocol.requests().map { $0.url?.path }, ["/api/auth/session"])
     }
 
     func testSignedInColdStartRestoresProgressWithoutAutoplay() async throws {

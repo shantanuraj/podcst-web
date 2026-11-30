@@ -185,6 +185,7 @@
 		AC6000000000000000000013 = {isa = PBXBuildFile; fileRef = AC6000000000000000000003; };
 		AC6000000000000000000014 = {isa = PBXBuildFile; fileRef = AC6000000000000000000004; };
 		AC6000000000000000000015 = {isa = PBXBuildFile; fileRef = AC6000000000000000000005; };
+		AC8000000000000000000011 = {isa = PBXBuildFile; fileRef = AC8000000000000000000001; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -335,6 +336,7 @@
 		AC6000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlay/CarPlayController.swift; sourceTree = "<group>"; };
 		AC6000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
 		AC6000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayTests.swift; sourceTree = "<group>"; };
+		AC8000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionEndTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -470,6 +472,7 @@
 		A619C04D8A87AB070162A099 /* PodcstTests */ = {
 			isa = PBXGroup;
 			children = (
+				AC8000000000000000000001,
 				AC7000000000000000000003,
 				AC6000000000000000000005,
 				AC6000000000000000000004,
@@ -733,6 +736,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC8000000000000000000011,
 				AC7000000000000000000014,
 				AC6000000000000000000015,
 				AC6000000000000000000014,

@@ -28,7 +28,7 @@ public final class LibraryStore {
     let durable: DurableStateStore
     var syncPending: Bool { durable.pending }
     var syncBlocked: Bool { durable.blocked }
-    var canUseSyncedState: Bool { durable.canUseSyncedState && unsavedProgress.isEmpty }
+    var canUseSyncedState: Bool { durable.canUseSyncedState && unsavedProgress.isEmpty && !session.signInRequired }
     var syncError: String? { durable.error ?? error ?? progressErrors[.refresh] ?? progressErrors[.restore] ?? progressErrors[.sync] }
     var legacyProgress: [PlaybackProgressWriter.Update] { durable.legacyProgress }
     var unresolvedCount: Int { durable.unresolvedCount }
@@ -39,7 +39,7 @@ public final class LibraryStore {
         self.defaults = defaults
         self.progressDirectory = progressDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Podcst/Progress", isDirectory: true)
-        durable = DurableStateStore(directory: self.progressDirectory, api: api, accountID: session.user?.id)
+        durable = DurableStateStore(directory: self.progressDirectory, api: api, authority: session, accountID: session.user?.id)
         do { try durable.importGuestSource(defaults.data(forKey: guestKey)) }
         catch { self.error = "Guest follows could not be migrated. Original data has been preserved." }
         let cached = session.user == nil ? nil : api.cachedSubscriptions()
@@ -74,7 +74,7 @@ public final class LibraryStore {
 
     private func activateState() async throws {
         guard session.accountWorkAllowed else { throw DurableStateFailure.suspended }
-        try await durable.activate(accountID: session.user?.id, verifiedAccountID: session.verifiedAccountID)
+        try await durable.activate(accountID: session.user?.id)
         if let accountID = session.user?.id {
             let key = SHA256.hash(data: Data(accountID.utf8)).map { String(format: "%02x", $0) }.joined()
             try durable.importLegacyProgress(progressDirectory.appendingPathComponent(key + ".json"))
@@ -82,7 +82,7 @@ public final class LibraryStore {
     }
 
     private func beginProgressRequest(_ operation: ProgressOperation) -> ProgressRequest? {
-        guard !Task.isCancelled, !session.isLoading, let accountID = session.user?.id,
+        guard !Task.isCancelled, !session.isLoading, !session.signInRequired, let accountID = session.user?.id,
               api.accountID == accountID else { return nil }
         let request = ProgressRequest(activity: api.activityToken, accountID: accountID)
         progressRequests[operation] = request.id
@@ -90,7 +90,7 @@ public final class LibraryStore {
     }
 
     private func isCurrent(_ request: ProgressRequest, operation: ProgressOperation) -> Bool {
-        !Task.isCancelled && !session.isLoading && session.user?.id == request.accountID &&
+        !Task.isCancelled && !session.isLoading && !session.signInRequired && session.user?.id == request.accountID &&
             api.activityToken == request.activity && progressRequests[operation] == request.id
     }
 
@@ -134,6 +134,7 @@ public final class LibraryStore {
         do {
             if accountID != nil {
                 try await activateState()
+                guard !session.signInRequired else { error = nil; progressErrors = [:]; return }
                 await durable.flush()
                 let subscriptions = try await api.refreshSubscriptions()
                 guard api.activityToken == activity, session.user?.id == accountID, !Task.isCancelled else { return }
@@ -158,7 +159,7 @@ public final class LibraryStore {
             }
             error = nil
         } catch let failure {
-            guard api.activityToken == activity, session.user?.id == accountID, !Task.isCancelled else { return }
+            guard api.activityToken == activity, session.user?.id == accountID, !Task.isCancelled, !session.signInRequired else { return }
             error = failure.localizedDescription
         }
     }
@@ -307,6 +308,7 @@ public final class LibraryStore {
             if selectedAccount != nil { try durable.stageImport(feeds) } else { try durable.stageGuestImport(feeds) }
             try await activateState()
             guard api.activityToken == activity, session.user?.id == selectedAccount, durable.accountID == selectedAccount else { throw CancellationError() }
+            guard !session.signInRequired else { return }
             importToken = durable.activityToken
             if let accountID = selectedAccount {
                 await durable.flush()
