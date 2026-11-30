@@ -17,6 +17,8 @@ import kotlinx.serialization.Serializable
 
 fun validStarId(id: Long?): Boolean = id != null && id > 0
 
+internal const val UNRESOLVED_IDENTITY = "unresolved_identity"
+
 data class StarItem(val membership: ListMembership, val episode: Episode?, val freshness: FeedFreshness? = null) {
     val id: Long get() = membership.episodeId
 }
@@ -40,7 +42,7 @@ internal data class StarScope(
     @kotlinx.serialization.Transient var freshness: Map<Long, FeedFreshness> = emptyMap(),
     var queued: List<StarIntent> = emptyList(),
     var flight: StarFlight? = null,
-    var blocked: Int? = null,
+    var blocked: String? = null,
     var failures: Set<Long> = emptySet(),
 ) {
     fun project(): List<StarItem> {
@@ -139,6 +141,6 @@ internal fun mergeGuest(root: MutableMap<String, StarScope>, accountId: String) 
     root[key] = target
     if (unresolved.isEmpty()) root.remove(Scope.key(null)) else root[Scope.key(null)] = guest.copy(
         queued = unresolved.map { StarIntent(ListChange(ListChange.Operation.Add, it.id), it.membership.addedAt) },
-        snapshot = null, episodes = guest.episodes.filterKeys { id -> unresolved.any { it.id == id } }, blocked = 409,
+        snapshot = null, episodes = guest.episodes.filterKeys { id -> unresolved.any { it.id == id } }, blocked = UNRESOLVED_IDENTITY,
     )
 }

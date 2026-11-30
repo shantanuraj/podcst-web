@@ -7,11 +7,11 @@ import kotlinx.serialization.json.Json
 data class FeedFreshness(
     val content: Content,
     val state: State,
-    val checkedAtMs: Long?,
-    val retryAtMs: Long?,
+    val checkedAtMs: Long? = null,
+    val retryAtMs: Long? = null,
 ) {
-    @Serializable enum class Content { cached, missing }
-    @Serializable enum class State { fresh, stale, pending, backoff, unavailable }
+    @Serializable(Content.Wire::class) enum class Content { cached, missing; internal object Wire : ClosedSet<Content>("FeedFreshness.Content", entries, missing) }
+    @Serializable(State.Wire::class) enum class State { fresh, stale, pending, backoff, unavailable; internal object Wire : ClosedSet<State>("FeedFreshness.State", entries, unavailable) }
 
     fun recheckDelay(startedAt: Long, now: Long = System.currentTimeMillis()): Long? {
         if (state != State.pending && state != State.backoff) return null
@@ -27,11 +27,7 @@ data class FeedFreshness(
         State.fresh -> "Up to date"
     }
 
-    init {
-        require(listOfNotNull(checkedAtMs, retryAtMs).all { it in 0..9007199254740991L })
-        require(state != State.fresh || content == Content.cached && checkedAtMs != null)
-        require((state == State.pending || state == State.backoff) == (retryAtMs != null))
-    }
+    init { require(listOfNotNull(checkedAtMs, retryAtMs).all { it in 0..9007199254740991L }) }
 }
 
 @Serializable
@@ -62,16 +58,9 @@ data class FeedRefreshResponse(val podcastId: StateID, val freshness: FeedFreshn
 @Serializable
 data class FeedResolutionItem(
     val index: Int,
-    val podcastId: StateID?,
+    val podcastId: StateID? = null,
     val status: Status,
-    val retryAfterSeconds: Int?,
+    val retryAfterSeconds: Int? = null,
 ) {
-    @Serializable enum class Status { resolved, retry, unavailable }
-
-    init {
-        require(index in 0..<FeedLimits.IMPORT_ITEMS)
-        require((status == Status.resolved) == (podcastId != null))
-        require((status == Status.retry) == (retryAfterSeconds != null))
-        require(retryAfterSeconds == null || retryAfterSeconds in 1..86400)
-    }
+    @Serializable(Status.Wire::class) enum class Status { resolved, retry, unavailable; internal object Wire : ClosedSet<Status>("FeedResolutionItem.Status", entries, unavailable) }
 }

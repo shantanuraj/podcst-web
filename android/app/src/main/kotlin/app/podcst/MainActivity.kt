@@ -20,8 +20,6 @@ import app.podcst.designsystem.PodcstTheme
 import app.podcst.playback.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -56,13 +54,7 @@ class MainActivity : ComponentActivity() {
                         if (account != null && !loading) graph.playback.restoreProgress()
                     }
                 }
-                graph.stars.refresh()
-                while (isActive) {
-                    delay(5_000)
-                    graph.stars.poll()
-                    graph.progress.sync()
-                    runCatching { graph.library.refresh() }
-                }
+                graph.foreground.run()
             }
         }
         if (savedInstanceState == null) intent.incoming()?.let(graph.incoming::tryEmit)

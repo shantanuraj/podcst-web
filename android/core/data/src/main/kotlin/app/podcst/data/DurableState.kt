@@ -221,7 +221,7 @@ class DurableState(file: File, private val writer: ((ByteArray) -> Unit)? = null
     private fun DurableAccount.forSnapshot(nextGeneration: String, expectedGeneration: String?): DurableAccount {
         if (generation == null || generation == nextGeneration) return this
         if (generation != expectedGeneration) throw IOException("Sync state changed while reading; retry the snapshot")
-        error("Saved changes need recovery before syncing can continue.")
+        throw StateFence()
     }
 
     internal fun validateRecovery(account: String, expected: DurableAccount, snapshots: RecoverySnapshots): DurableAccount {
@@ -248,7 +248,7 @@ class DurableState(file: File, private val writer: ((ByteArray) -> Unit)? = null
 
     internal fun recover(account: String, expected: DurableAccount, snapshots: RecoverySnapshots, discardPending: Boolean = false) = change(account) {
         check(it == expected) { "Saved changes changed during recovery. Review the synced version again." }
-        check(discardPending || !it.pending) { "Saved changes need recovery before syncing can continue." }
+        if (!discardPending && it.pending) throw StateFence()
         validateRecovery(account, expected, snapshots)
     }
 

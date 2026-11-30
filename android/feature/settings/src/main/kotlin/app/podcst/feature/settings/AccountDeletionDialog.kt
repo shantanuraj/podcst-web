@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.podcst.data.AccountDeletionRepository
 import app.podcst.model.AccountDeletion
+import app.podcst.model.DeletionStatus
 import app.podcst.model.User
 import kotlinx.coroutines.launch
 
@@ -52,12 +53,12 @@ fun AccountDeletionDialog(deletion: AccountDeletionRepository, user: User?, onSi
             records.forEach { record ->
                 Text(when {
                     record.cleanup == AccountDeletion.Cleanup.Complete -> "Your account has been deleted and its saved data removed from this device."
-                    record.outcome == "completed" -> "Your account has been deleted. Cleanup on this device still needs to finish."
-                    record.outcome == "pending" -> "Your deletion request has been accepted. Check for completion."
-                    record.outcome == "unknown" -> "Deletion is not confirmed. Check its status. Your saved data is retained."
+                    record.outcome == DeletionStatus.completed -> "Your account has been deleted. Cleanup on this device still needs to finish."
+                    record.outcome == DeletionStatus.pending -> "Your deletion request has been accepted. Check for completion."
+                    record.outcome == DeletionStatus.unknown -> "Deletion is not confirmed. Check its status. Your saved data is retained."
                     else -> "Enter the deletion code sent to your account email. It expires after five minutes."
                 })
-                if (user?.id == record.accountId && record.preparation != null && record.cleanup == null && record.outcome in setOf(null, "unknown")) {
+                if (user?.id == record.accountId && record.preparation != null && record.cleanup == null && record.outcome in setOf(null, DeletionStatus.unknown)) {
                     OutlinedTextField(value = code, onValueChange = { if (it.length <= 6) code = it }, label = { Text("Deletion code") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), enabled = !busy)
                     Row {
                         Checkbox(checked = confirmed, onCheckedChange = { confirmed = it }, enabled = !busy)
@@ -68,9 +69,9 @@ fun AccountDeletionDialog(deletion: AccountDeletionRepository, user: User?, onSi
                 if (record.outcome == null) {
                     TextButton(enabled = !busy, onClick = { scope.launch { deletion.cancel(record.accountId) } }) { Text("Cancel") }
                 } else if (record.cleanup != AccountDeletion.Cleanup.Complete) {
-                    TextButton(enabled = !busy, onClick = { scope.launch { deletion.check(record.accountId) } }) { Text(if (record.outcome == "completed") "Retry cleanup" else "Check deletion status") }
+                    TextButton(enabled = !busy, onClick = { scope.launch { deletion.check(record.accountId) } }) { Text(if (record.outcome == DeletionStatus.completed) "Retry cleanup" else "Check deletion status") }
                 }
-                if (record.outcome == "unknown" && user?.id == record.accountId) {
+                if (record.outcome == DeletionStatus.unknown && user?.id == record.accountId) {
                     TextButton(enabled = !busy, onClick = { scope.launch { deletion.prepare(record.accountId) } }) { Text("Request a new deletion code") }
                 }
             }

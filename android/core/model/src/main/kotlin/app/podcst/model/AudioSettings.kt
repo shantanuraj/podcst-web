@@ -15,7 +15,9 @@ data class AudioEffects(
 data class AudioOptions(
     val speed: Double = 1.0,
     val effects: AudioEffects = AudioEffects(),
-)
+) {
+    val supported: Boolean get() = speed in PlaybackRules.speeds
+}
 
 @Serializable
 data class AudioSettings(
@@ -42,7 +44,7 @@ data class AudioSettings(
     fun validated(): AudioSettings = AudioSettings(validated(defaults), overrides.mapValues { validated(it.value) })
 
     private fun validated(options: AudioOptions) =
-        if (options.speed in PlaybackRules.speeds) options else options.copy(speed = 1.0)
+        if (options.supported) options else options.copy(speed = 1.0)
 
     companion object {
         fun key(feed: String): String =

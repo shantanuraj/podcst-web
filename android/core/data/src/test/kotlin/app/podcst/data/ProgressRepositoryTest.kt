@@ -236,17 +236,17 @@ class ProgressRepositoryTest {
 
     @Test fun expiredAuthenticationPausesAndProtocolConflictsBlockWithoutResetting() = runTest {
         val remote = StateFixtures { progress(web, 12.0) }
-        var code = 401
-        val server = FakeServer { if (it.body.isNotEmpty()) Reply("""{"code":"unauthenticated","message":"expired"}""", code) else remote.route(it) }
+        var refusal = Reply("""{"code":"unauthenticated","message":"expired"}""", 401)
+        val server = FakeServer { if (it.body.isNotEmpty()) refusal else remote.route(it) }
         val repository = repository(server)
         repository.record(phone, 9.seconds, false)
         repository.sync()
         assertFalse(scopes.verified)
         val flight = scopes.durable.account("owner").progressFlight
         scopes.resumeSync("owner")
-        code = 409
+        refusal = Reply("""{"code":"sequence_conflict","message":"State stream is blocked"}""", 409)
         repository.sync()
-        assertNotNull(scopes.durable.account("owner").progressBlocked)
+        assertEquals("sequence_conflict", scopes.durable.account("owner").progressBlocked)
         assertEquals(flight, scopes.durable.account("owner").progressFlight)
         val count = server.calls.size
         repository.sync()
@@ -262,7 +262,7 @@ class ProgressRepositoryTest {
         }
         val stale = "17adbd84-d0e4-4e2d-ad9f-b084efee3212"
         scopes.durable.installProgress("owner", StateSnapshot<StateProgressItem>(1, "owner", stale, StateRevision("25"), emptyList()))
-        scopes.durable.change("owner") { it.copy(progressBlocked = "generation changed") }
+        scopes.durable.change("owner") { it.copy(progressBlocked = RECOVERY_REQUIRED) }
         assertEquals(SyncOutcome.Done, repository(server).sync())
         assertEquals(remote.generation, scopes.durable.account("owner").generation)
         assertFalse(scopes.durable.status.value.blocked)
@@ -284,9 +284,98 @@ class ProgressRepositoryTest {
         assertEquals(SyncOutcome.Done, repository.sync())
         assertEquals(stale, scopes.durable.account("owner").generation)
         assertEquals(queued, scopes.durable.account("owner").progressQueued)
+        assertEquals(RECOVERY_REQUIRED, scopes.durable.account("owner").progressBlocked)
         assertTrue(scopes.durable.status.value.blocked)
         assertEquals("Listening progress syncing is paused. Saved changes are retained.", scopes.durable.status.value.error)
         assertTrue(server.calls.all { it.body.isEmpty() })
+    }
+
+    @Test fun updateRequiredKeepsTheFrozenBatchAndSyncResumesOnceTheServerAcceptsIt() = runTest {
+        var now = 0L
+        var refusing = true
+        val remote = StateFixtures { Reply("null") }
+        val server = FakeServer { call ->
+            if (refusing && call.method == "PUT") Reply("""{"code":"update_required","message":"Update Podcst to keep using this app"}""", 426, retryAfter = 3600)
+            else remote.route(call)
+        }
+        val repository = ProgressRepository(server.api, scopes, scheduler) { now }
+        fun writes() = server.calls.filter { it.method == "PUT" }.map { it.body }
+        repository.record(phone, 9.seconds, false)
+        assertEquals(SyncOutcome.Retry, repository.sync())
+        val frozen = scopes.durable.account("owner").progressFlight
+        assertNotNull(frozen)
+        assertNull(scopes.durable.account("owner").progressBlocked)
+        assertFalse(scopes.durable.status.value.blocked)
+        assertTrue(scopes.durable.status.value.pending)
+        assertEquals("PUT /api/progress", server.api.updateRequired.value)
+
+        refusing = false
+        now += 3_599_000
+        repository.poll()
+        assertEquals(1, writes().size)
+        assertEquals(frozen, scopes.durable.account("owner").progressFlight)
+        now += 1_000
+        repository.poll()
+        assertEquals(List(2) { writes().first() }, writes())
+        assertNull(server.api.updateRequired.value)
+        assertFalse(scopes.durable.status.value.pending)
+        assertNull(scopes.durable.status.value.error)
+        assertEquals(9.seconds, repository.progress.first().getValue(phone.identity.value).position)
+    }
+
+    @Test fun whatTheServerDidNotClearlyRefuseIsRetriedWithTheIdenticalBatchAndNeverFenced() = runTest {
+        var now = 0L
+        var refusal: Reply? = null
+        val remote = StateFixtures { Reply("null") }
+        val server = FakeServer { call -> refusal?.takeIf { call.method == "PUT" } ?: remote.route(call) }
+        val repository = ProgressRepository(server.api, scopes, scheduler) { now }
+        fun writes() = server.calls.filter { it.method == "PUT" }.map { it.body }
+        repository.record(phone, 9.seconds, false)
+        val refusals = listOf(
+            Reply("""{"code":"x-future","message":"Later"}""", 422),
+            Reply("""{"message":"Request origin refused"}""", 403),
+            Reply("""{"code":"invalid_request","message":"Invalid state changes"}""", 400),
+            Reply("""{"code":"request_forbidden","message":"Request not permitted"}""", 403),
+            Reply("""{"code":"not_found","message":"Missing"}""", 404),
+            Reply("""{"code":"request_too_large","message":"State request too large"}""", 413),
+            Reply("""{"protocol":1,"accountId":"owner","generation":"${remote.generation}","clientId":"a7a2e014-b64f-4487-9c92-71cd59fc0cf7","sequence":"1","revision":"1","results":[]}"""),
+            Reply("not json"),
+        )
+        for (reply in refusals) {
+            refusal = reply
+            assertEquals(SyncOutcome.Retry, repository.sync())
+            assertNull(scopes.durable.account("owner").progressBlocked)
+            assertFalse(scopes.durable.status.value.blocked)
+            assertNull(scopes.durable.account("owner").progressFlight?.ack)
+            assertEquals(SyncOutcome.Retry, repository.sync())
+            now += 60_000
+        }
+        refusal = null
+        assertEquals(SyncOutcome.Done, repository.sync())
+        assertEquals(List(refusals.size + 1) { writes().first() }, writes())
+        assertFalse(scopes.durable.status.value.pending)
+    }
+
+    @Test fun everyFenceCodeStopsTheStreamWithoutResettingIt() = runTest {
+        var refusal = Reply()
+        val remote = StateFixtures { Reply("null") }
+        val server = FakeServer { call -> if (call.method == "PUT") refusal else remote.route(call) }
+        val repository = repository(server)
+        repository.record(phone, 9.seconds, false)
+        var frozen: ProgressFlight? = null
+        for (code in listOf("sequence_conflict", RECOVERY_REQUIRED, "account_mismatch")) {
+            scopes.durable.change("owner") { it.copy(progressBlocked = null) }
+            refusal = Reply("""{"code":"$code","message":"Stop"}""", 409)
+            assertEquals(SyncOutcome.Done, repository.sync())
+            assertEquals(code, scopes.durable.account("owner").progressBlocked)
+            assertTrue(scopes.durable.status.value.blocked)
+            frozen = frozen ?: scopes.durable.account("owner").progressFlight
+            assertEquals(frozen, scopes.durable.account("owner").progressFlight)
+            val writes = server.calls.count { it.method == "PUT" }
+            repository.poll()
+            repository.sync()
+            assertEquals(writes, server.calls.count { it.method == "PUT" })
+        }
     }
 
     @Test fun accountChangeFencesInflightReads() = runTest {

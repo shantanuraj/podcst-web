@@ -19,10 +19,13 @@ class LibraryRepository(
     private val catalog: CatalogRepository,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    private class Round(val owner: Scope, val revision: Long?, val at: Long)
+
     private val durable = scopes.durable
     private val recovery = StateRecovery(api, scopes)
     private val sender = Mutex()
-    private var retryAt = 0L
+    private val backoff = Backoff(clock)
+    @Volatile private var round: Round? = null
     val status = durable.status
     val podcasts: Flow<List<Podcast>> = scopes.current.flatMapLatest { scope ->
         combine(if (scope.accountId == null) scope.database.podcasts().observeSubscribed() else scope.database.podcasts().observeAll(), durable.revision, catalog.freshness) { rows, _, freshness ->
@@ -47,7 +50,7 @@ class LibraryRepository(
     suspend fun removeUnavailable(id: Long) {
         val account = scopes.current.value.accountId ?: return
         durable.queueFollow(account, StateFollowChange(StateID(id.toString()), false))
-        runCatching { refresh() }.onFailure { if (it is CancellationException) throw it }
+        runCatching { poll() }.onFailure { if (it is CancellationException) throw it }
     }
     val newReleases: Flow<List<Episode>> = scopes.current.flatMapLatest { scope ->
         combine(scope.database.episodes().observeNewReleases(PlaybackRules.RELEASES_PER_PODCAST), podcasts) { rows, podcasts ->
@@ -56,29 +59,57 @@ class LibraryRepository(
         }
     }
 
-    suspend fun refresh(force: Boolean = false) {
-        val owner = scopes.current.value
-        if (owner.accountId == null) {
-            durable.importGuestSource(owner.database.podcasts().subscribed().map { it.domain() })
-            owner.database.subscriptions().replace(durable.guestFollows().map { SubscriptionEntity(it.feed, clock()) })
-            for (podcast in durable.guestFollows()) {
-                if (scopes.current.value !== owner) return
-                catalog.store(listOf(podcast), owner = owner)
-                owner.database.subscriptions().insert(SubscriptionEntity(podcast.feed, clock()))
-                refreshGuest(podcast, force)
+    suspend fun refresh(force: Boolean = false) = sync(explicit = true, force)
+
+    suspend fun poll() = sync(explicit = false)
+
+    private fun hydrated(owner: Scope) = round?.takeIf { it.owner === owner }?.revision
+
+    private suspend fun guests(owner: Scope, force: Boolean) {
+        durable.importGuestSource(owner.database.podcasts().subscribed().map { it.domain() })
+        owner.database.subscriptions().replace(durable.guestFollows().map { SubscriptionEntity(it.feed, clock()) })
+        var failed: Exception? = null
+        for (podcast in durable.guestFollows()) {
+            if (scopes.current.value !== owner) return
+            catalog.store(listOf(podcast), owner = owner)
+            owner.database.subscriptions().insert(SubscriptionEntity(podcast.feed, clock()))
+            try { refreshGuest(podcast, force) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if ((failure as? ApiException)?.retryAfterSeconds != null) {
+                    backoff.failed(failure)
+                    throw failure
+                }
+                failed = failure
             }
-            return
         }
+        round = Round(owner, null, clock())
+        failed?.let { backoff.failed(it); throw it }
+        backoff.reset()
+    }
+
+    private suspend fun sync(explicit: Boolean, force: Boolean = false) {
+        val owner = scopes.current.value
         val account = owner.accountId
         val epoch = scopes.epoch
-        if (!active(owner, epoch) || clock() < retryAt) return
+        if (account != null && !active(owner, epoch)) return
         sender.withLock {
+            if (backoff.waiting) return@withLock
+            val due = explicit || round?.takeIf { it.owner === owner }?.let { clock() - it.at >= SyncRules.libraryRefresh.inWholeMilliseconds } ?: true
+            if (account == null) {
+                if (due) guests(owner, force)
+                return@withLock
+            }
+            if (!due && durable.account(account).let { it.followBlocked != null || it.followFlight == null && it.followQueued.isEmpty() }) return@withLock
             var syncGeneration = durable.account(account).generation
             try {
                 recovery.follows(owner, epoch)
                 syncGeneration = durable.account(account).generation
                 if (!active(owner, epoch)) return@withLock
-                if (durable.account(account).followBlocked != null) return@withLock
+                if (durable.account(account).followBlocked != null) {
+                    if (due) round = Round(owner, hydrated(owner), clock())
+                    return@withLock
+                }
                 for (guest in durable.guestFollows()) {
                     val resolved = if (guest.id != null) guest else api.podcast(guest.feed)
                     if (!active(owner, epoch)) return@withLock
@@ -94,23 +125,28 @@ class LibraryRepository(
                     recovery.follows(owner, epoch)
                     if (!active(owner, epoch)) return@withLock
                 } while (durable.account(account).followQueued.isNotEmpty())
-                val hydrated = api.subscriptions()
-                if (!active(owner, epoch)) return@withLock
-                val current = durable.account(account)
-                val unavailable = current.follows.filter { it.availability == StateAvailability.unavailable }.map { it.podcastId.value.toLong() }.toSet()
-                val visible = hydrated.filter { it.id in current.followed() && it.id !in unavailable }
-                catalog.store(visible, owner = owner)
-                owner.database.subscriptions().replace(visible.mapIndexed { index, podcast -> SubscriptionEntity(podcast.feed, clock() - index) })
+                if (due || hydrated(owner) != durable.account(account).followRevision) {
+                    val previews = api.subscriptions()
+                    if (!active(owner, epoch)) return@withLock
+                    val current = durable.account(account)
+                    val unavailable = current.follows.filter { it.availability == StateAvailability.unavailable }.map { it.podcastId.value.toLong() }.toSet()
+                    val visible = previews.filter { it.id in current.followed() && it.id !in unavailable }
+                    catalog.store(visible, owner = owner)
+                    owner.database.subscriptions().replace(visible.mapIndexed { index, podcast -> SubscriptionEntity(podcast.feed, clock() - index) })
+                    round = Round(owner, current.followRevision, clock())
+                }
                 durable.clearError(account)
+                backoff.reset()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 if (!active(owner, epoch) || durable.account(account).generation != syncGeneration) return@withLock
                 durable.error(account, "Follow sync paused: ${failure.message}. Pending work retained.")
-                if (failure is ApiException && failure.status == 401) scopes.suspendSync()
-                else if (failure is IllegalArgumentException || failure is IllegalStateException || failure is ApiException && (failure.code == "invalid_response" || failure.status in listOf(400, 403, 404, 409, 413, 426))) {
-                    durable.change(account) { it.copy(followBlocked = "Follow sync blocked: ${failure.message}") }
+                val code = failure.fence
+                if (failure.unauthenticated) scopes.suspendSync()
+                else if (code != null) {
+                    durable.change(account) { it.copy(followBlocked = code) }
                     durable.error(account, "Subscription syncing is paused. Saved changes are retained.")
-                } else retryAt = clock() + ((failure as? ApiException)?.retryAfterSeconds?.coerceIn(1, 86400) ?: 30) * 1000
+                } else backoff.failed(failure)
                 throw failure
             }
         }
@@ -134,7 +170,7 @@ class LibraryRepository(
             if (subscribed) owner.database.subscriptions().delete(podcast.feed)
             else owner.database.subscriptions().insert(SubscriptionEntity(podcast.feed, clock()))
         } catch (failure: Exception) { durable.error(owner.accountId, "Follow could not be saved: ${failure.message}"); throw failure }
-        runCatching { refresh() }.onFailure { if (it is CancellationException) throw it }
+        runCatching { if (owner.accountId != null) poll() else if (!subscribed) refreshGuest(podcast, force = false) }.onFailure { if (it is CancellationException) throw it }
     }
 
     fun importScope(): () -> Boolean {
@@ -171,7 +207,7 @@ class LibraryRepository(
                     if (failure is CancellationException) throw failure
                     check(active(owner, epoch))
                     if (failure is ApiException && (failure.status == 429 || failure.status >= 500)) {
-                        val retry = clock() + (failure.retryAfterSeconds ?: FeedLimits.RETRY_SECONDS.toLong()).coerceIn(1, 86400) * 1000L
+                        val retry = clock() + (failure.retryAfterSeconds ?: FeedLimits.RETRY_SECONDS.toLong()).coerceIn(1, SyncRules.retryAdviceLimit.inWholeSeconds) * 1000L
                         durable.change(account) { it.copy(importRetryAt = it.importRetryAt + batches.drop(offset).flatten().associateWith { retry }) }
                     }
                     throw failure
@@ -180,15 +216,17 @@ class LibraryRepository(
                 validateStateScope(result.protocol, result.accountId, result.generation, account, snapshot.generation)
                 check(result.items.map { it.index } == batch.indices.toList())
                 for (item in result.items) {
-                    if (item.podcastId != null) {
+                    val feed = batch[item.index]
+                    val resolved = item.podcastId?.takeIf { item.status == FeedResolutionItem.Status.resolved }
+                    if (resolved != null) {
                         durable.change(account) { state ->
                             check(state.generation == result.generation) { "Sync state changed; imported feeds are retained." }
-                            state.copy(importFeeds = state.importFeeds - batch[item.index], importRetryAt = state.importRetryAt - batch[item.index], followQueued = state.followQueued.filterNot { it.podcastId == item.podcastId } + StateFollowChange(checkNotNull(item.podcastId), true))
+                            state.copy(importFeeds = state.importFeeds - feed, importRetryAt = state.importRetryAt - feed, followQueued = state.followQueued.filterNot { it.podcastId == resolved } + StateFollowChange(resolved, true))
                         }
                         succeeded++
-                    } else if (item.retryAfterSeconds != null) {
-                        val retry = clock() + checkNotNull(item.retryAfterSeconds) * 1000L
-                        durable.change(account) { it.copy(importRetryAt = it.importRetryAt + (batch[item.index] to retry)) }
+                    } else if (item.status == FeedResolutionItem.Status.retry) {
+                        val retry = clock() + (item.retryAfterSeconds ?: FeedLimits.RETRY_SECONDS).toLong().coerceIn(1, SyncRules.retryAdviceLimit.inWholeSeconds) * 1000L
+                        durable.change(account) { it.copy(importRetryAt = it.importRetryAt + (feed to retry)) }
                     }
                 }
             }

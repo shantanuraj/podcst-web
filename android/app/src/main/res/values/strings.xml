@@ -20,4 +20,6 @@
     <string name="start_over">Start over</string>
     <string name="moment_unavailable">That moment isn\'t available</string>
     <string name="link_failed">Couldn\'t open that link</string>
+    <string name="update_required">This version of Podcst is no longer supported. Your changes are saved on this device.</string>
+    <string name="update">Update Podcst</string>
 </resources>

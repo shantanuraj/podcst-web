@@ -78,8 +78,8 @@ data class StateBatch<Change>(
     val changes: List<Change>,
 )
 
-@Serializable
-enum class StateResult { applied, unchanged, not_found }
+@Serializable(StateResult.Wire::class)
+enum class StateResult { applied, unchanged, not_found; internal object Wire : ClosedSet<StateResult>("StateResult", entries, unchanged) }
 
 @Serializable
 data class StateProgressResult(val episodeId: StateID, val status: StateResult)
@@ -104,8 +104,8 @@ data class StateProgress(val positionSeconds: Int, @Serializable(StateCompletion
 @Serializable
 data class StateProgressItem(val episodeId: StateID, val progress: StateProgress?)
 
-@Serializable
-enum class StateAvailability { available, unavailable }
+@Serializable(StateAvailability.Wire::class)
+enum class StateAvailability { available, unavailable; internal object Wire : ClosedSet<StateAvailability>("StateAvailability", entries, unavailable) }
 
 @Serializable
 data class StateFollowItem(val podcastId: StateID, val revision: StateID, val followedAtMs: Long?, val availability: StateAvailability)

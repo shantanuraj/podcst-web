@@ -10,6 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class FeedContractTest {
+    private val json = Json { ignoreUnknownKeys = true }
+
     @Test fun importBatchesBoundEncodedBytesAndPreserveOrder() {
         val feeds = (0..<45).map { "https://example.invalid/$it?token=" + "音".repeat(4000) }
         val batches = FeedImportRequest.batches("synthetic", "17adbd84-d0e4-4e2d-ad9f-b084efee3211", feeds)
@@ -30,13 +32,14 @@ class FeedContractTest {
             val body = fixture.getValue("value").toString()
             val outcome = runCatching {
                 when (val shape = fixture.getValue("shape").jsonPrimitive.content) {
-                    "freshness" -> Json.decodeFromString<FeedFreshness>(body)
-                    "refreshResponse" -> Json.decodeFromString<FeedRefreshResponse>(body)
-                    "resolutionItem" -> Json.decodeFromString<FeedResolutionItem>(body)
+                    "freshness" -> json.decodeFromString<FeedFreshness>(body)
+                    "refreshResponse" -> json.decodeFromString<FeedRefreshResponse>(body)
+                    "resolutionItem" -> json.decodeFromString<FeedResolutionItem>(body)
                     else -> error("Unknown feed shape $shape")
                 }
             }
-            assertEquals(fixture.getValue("name").jsonPrimitive.content, fixture.getValue("valid").jsonPrimitive.boolean, outcome.isSuccess)
+            val readable = fixture.getValue("valid").jsonPrimitive.boolean || fixture["reads"]?.jsonPrimitive?.boolean == true
+            assertEquals(fixture.getValue("name").jsonPrimitive.content, readable, outcome.isSuccess)
         }
     }
 }

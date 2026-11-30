@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import app.podcst.model.AccountDeletion
 import app.podcst.model.AccountDeletion.Cleanup
 import app.podcst.model.DeletionOutcome
+import app.podcst.model.DeletionStatus
 import app.podcst.network.PodcstApi
 import java.io.File
 import java.time.Instant
@@ -65,7 +66,7 @@ class AccountDeletionRepository(context: Context, private val api: PodcstApi, pr
 
     suspend fun prepare(account: String) = attempt {
         val existing = saved.value.firstOrNull { it.accountId == account }
-        check(readable && session.verifiedAccount == account && (existing == null || (existing.outcome == "unknown" && existing.cleanup == null))) { "Sign in to the same account again" }
+        check(readable && session.verifiedAccount == account && (existing == null || (existing.outcome == DeletionStatus.unknown && existing.cleanup == null))) { "Sign in to the same account again" }
         requireNotNull(suspend)(account)
         val record = existing ?: AccountDeletion(account)
         save(record)
@@ -84,12 +85,12 @@ class AccountDeletionRepository(context: Context, private val api: PodcstApi, pr
         check(session.verifiedAccount == account) { "Sign in to the same account again" }
         val record = saved.value.first { it.accountId == account }
         val preparation = requireNotNull(record.preparation)
-        check(record.cleanup == null && record.outcome in setOf(null, "unknown") && Instant.parse(preparation.proofExpiresAt) > Instant.now() && code.matches(Regex("[0-9]{6}"))) { "A valid deletion code is required" }
-        val pending = record.copy(outcome = "unknown")
+        check(record.cleanup == null && record.outcome in setOf(null, DeletionStatus.unknown) && Instant.parse(preparation.proofExpiresAt) > Instant.now() && code.matches(Regex("[0-9]{6}"))) { "A valid deletion code is required" }
+        val pending = record.copy(outcome = DeletionStatus.unknown)
         save(pending)
         try {
             val outcome = api.submitDeletion(preparation.operationId, code)
-            check(outcome.operationId == preparation.operationId && outcome.status != "unknown") { "Invalid deletion confirmation" }
+            check(outcome.operationId == preparation.operationId && outcome.status != DeletionStatus.unknown) { "Invalid deletion confirmation" }
             apply(outcome, pending)
         } catch (failure: app.podcst.network.ApiException) {
             if (failure.status == 422) save(record.copy(outcome = null))
@@ -99,7 +100,7 @@ class AccountDeletionRepository(context: Context, private val api: PodcstApi, pr
 
     suspend fun check(account: String) = attempt {
         val record = saved.value.first { it.accountId == account }
-        if (record.outcome == "completed") cleanup(record)
+        if (record.outcome == DeletionStatus.completed) cleanup(record)
         else {
             val preparation = record.preparation
             val receipt = preparation?.receipt
@@ -113,9 +114,9 @@ class AccountDeletionRepository(context: Context, private val api: PodcstApi, pr
     }
 
     private suspend fun apply(outcome: DeletionOutcome, record: AccountDeletion) {
-        outcome.validate()
-        val next = record.copy(outcome = outcome.status, cleanup = if (outcome.status == "completed") Cleanup.Retire else null,
-            preparation = if (outcome.status == "completed") record.preparation?.copy(receipt = null) else record.preparation)
+        val completed = outcome.status == DeletionStatus.completed
+        val next = record.copy(outcome = outcome.status, cleanup = if (completed) Cleanup.Retire else null,
+            preparation = if (completed) record.preparation?.copy(receipt = null) else record.preparation)
         save(next)
         if (next.cleanup != null) cleanup(next)
     }

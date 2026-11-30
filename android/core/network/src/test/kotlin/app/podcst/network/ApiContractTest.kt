@@ -26,7 +26,10 @@ import org.junit.Test
 class ApiContractTest {
     private val GENERATION = "17adbd84-d0e4-4e2d-ad9f-b084efee3211"
     private val CLIENT = "a7a2e014-b64f-4487-9c92-71cd59fc0cf7"
-    private val fixtures = File(checkNotNull(System.getProperty("podcst.contracts")), "fixtures/api")
+    private val contracts = File(checkNotNull(System.getProperty("podcst.contracts")))
+    private val fixtures = File(contracts, "fixtures/api")
+    private val userAgent = Json.parseToJsonElement(File(contracts, "playback/rules.json").readText()).jsonObject.getValue("client").jsonObject.getValue("userAgent").jsonPrimitive.content
+        .replace("{version}", "1.0").replace("{platform}", "Android").replace("{build}", "1")
     private val client = OkHttpClient()
     private lateinit var api: PodcstApi
 
@@ -34,7 +37,7 @@ class ApiContractTest {
     fun passkeyFlowsAreForwardedAndAccountChangesCancelSubmission() = runTest {
         val server = MockWebServer().apply { start() }
         try {
-            val api = PodcstApi(client, MemoryCookies().apply { write("token") }, server.url("/"))
+            val api = PodcstApi(client, MemoryCookies().apply { write("token") }, USER_AGENT, server.url("/"))
             server.enqueue(MockResponse.Builder().code(200).body(File(fixtures, "auth-register.options.json").readText()).build())
             val challenge = api.passkeyRegistration()
             assertTrue(challenge.flowId.isNotBlank())
@@ -51,6 +54,31 @@ class ApiContractTest {
             assertTrue(failure is kotlinx.coroutines.CancellationException)
             assertEquals(2, server.requestCount)
         } finally { server.close() }
+    }
+
+    @Test
+    fun anUpdateRefusalStandsUntilTheRefusedRequestSucceeds() = runTest {
+        var refusing = true
+        val server = app.podcst.network.testing.FakeServer { call ->
+            if (refusing && call.path == "/api/auth/session") app.podcst.network.testing.Reply(File(fixtures, "auth-session.update-required.json").readText(), 426, retryAfter = 3600)
+            else if (call.path == "/api/progress") app.podcst.network.testing.Reply("""{"code":"update_required","message":"State protocol update required"}""", 400)
+            else app.podcst.network.testing.Reply(if (call.path == "/api/top") "[]" else File(fixtures, "auth-session.guest.json").readText())
+        }
+        val api = server.api
+        assertEquals(null, api.updateRequired.value)
+        val refusal = runCatching { api.sessionUser() }.exceptionOrNull() as ApiException
+        assertEquals("update_required", refusal.code)
+        assertEquals(3600L, refusal.retryAfterSeconds)
+        assertEquals("GET /api/auth/session", api.updateRequired.value)
+        api.top("us", 30)
+        assertEquals("GET /api/auth/session", api.updateRequired.value)
+        refusing = false
+        api.sessionUser()
+        assertEquals(null, api.updateRequired.value)
+        assertTrue(runCatching { api.currentProgress() }.isFailure)
+        assertEquals("GET /api/progress", api.updateRequired.value)
+        api.sessionUser()
+        assertEquals("GET /api/progress", api.updateRequired.value)
     }
 
     @Test
@@ -73,7 +101,7 @@ class ApiContractTest {
             return
         }
         val server = MockWebServer().apply { start() }
-        api = PodcstApi(client, MemoryCookies().apply { write("token") }, server.url("/"))
+        api = PodcstApi(client, MemoryCookies().apply { write("token") }, USER_AGENT, server.url("/"))
         server.enqueue(MockResponse.Builder().code(status).body(body).addHeader("Content-Type", "application/json").build())
         server.enqueue(MockResponse.Builder().code(200).body(File(fixtures, "auth-session.user.json").readText()).build())
         val failure = runCatching { call(endpoint, type, body) }.exceptionOrNull()
@@ -82,6 +110,9 @@ class ApiContractTest {
         assertEquals(name, method, request.method)
         assertTrue(name, Regex(path.replace(Regex(":[A-Za-z]+"), "[^/]+")).matches(request.url.encodedPath))
         assertEquals(name, "native", request.headers["X-Podcst-Client"])
+        assertEquals(name, userAgent, request.headers["User-Agent"])
+        val refused = (Json.parseToJsonElement(body) as? JsonObject)?.get("code")?.jsonPrimitive?.content == "update_required"
+        assertEquals(name, "$method ${request.url.encodedPath}".takeIf { refused }, api.updateRequired.value)
         if (endpoint == "GET /api/episodes/:episodeId") {
             assertEquals(name, "301", request.url.queryParameter("podcastId"))
             assertEquals(name, null, request.headers["Cookie"])
@@ -152,6 +183,8 @@ class ApiContractTest {
         }
     }
 }
+
+internal val USER_AGENT = PlaybackRules.userAgent("1.0", 1)
 
 class MemoryCookies : SessionCookieStore {
     private var value: String? = null

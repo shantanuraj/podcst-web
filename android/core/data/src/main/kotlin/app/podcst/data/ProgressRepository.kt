@@ -5,7 +5,6 @@ import app.podcst.database.ProgressEntity
 import app.podcst.database.domain
 import app.podcst.database.entity
 import app.podcst.model.*
-import app.podcst.network.ApiException
 import app.podcst.network.PodcstApi
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -31,7 +30,7 @@ class ProgressRepository(
     private val edits = Mutex()
     private val durable = scopes.durable
     private val recovery = StateRecovery(api, scopes)
-    private var retryAt = 0L
+    private val backoff = Backoff(clock)
     val status = durable.status
 
     val guestProgress: Flow<List<GuestProgressSelection>> = combine(scopes.current, scopes.verification) { owner, verified -> owner to verified }
@@ -223,6 +222,12 @@ class ProgressRepository(
         val epoch = scopes.epoch
         return syncMutex.withLock { syncPending(owner, epoch) }
     }
+
+    suspend fun poll() {
+        val owner = scopes.current.value
+        val saved = owner.accountId?.takeIf { active(owner, scopes.epoch) && !backoff.waiting }?.let { runCatching { durable.account(it) }.getOrNull() } ?: return
+        if (saved.progressBlocked == null && (saved.progressFlight != null || saved.progressQueued.isNotEmpty())) sync()
+    }
     private fun active(owner: Scope, epoch: Long) = scopes.current.value === owner && scopes.epoch == epoch && scopes.verified && owner.accountId != null
 
     private suspend fun syncPending(owner: Scope, epoch: Long): SyncOutcome {
@@ -234,7 +239,7 @@ class ProgressRepository(
             durable.error(account, "Guest position cleanup needs retry. Source evidence and pending account work are retained.")
             return SyncOutcome.Retry
         }
-        if (clock() < retryAt) return SyncOutcome.Retry
+        if (backoff.waiting) return SyncOutcome.Retry
         var syncGeneration = durable.account(account).generation
         try {
             recovery.progress(owner, epoch)
@@ -258,18 +263,19 @@ class ProgressRepository(
             installProjection(owner)
             retireReappliedSource(owner)
             if (owner.database.outbox().pending().any { "${it.episodeId}:${it.queuedAt}" !in durable.account(account).reappliedLegacy }) durable.error(account, "Old progress is kept locally. Use Reapply saved progress to send a new action.") else durable.clearError(account)
+            backoff.reset()
             return SyncOutcome.Done
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if (!active(owner, epoch) || durable.account(account).generation != syncGeneration) return SyncOutcome.Done
             durable.error(account, "Progress sync paused: ${failure.message}. Pending work retained.")
-            if (failure is ApiException && failure.status == 401) { scopes.suspendSync(); return SyncOutcome.Done }
-            if (failure is IllegalArgumentException || failure is IllegalStateException || failure is ApiException && (failure.code == "invalid_response" || failure.status in listOf(400, 403, 404, 409, 413, 426))) {
-                durable.change(account) { it.copy(progressBlocked = "Progress sync blocked: ${failure.message}") }
+            if (failure.unauthenticated) { scopes.suspendSync(); return SyncOutcome.Done }
+            failure.fence?.let { code ->
+                durable.change(account) { it.copy(progressBlocked = code) }
                 durable.error(account, "Listening progress syncing is paused. Saved changes are retained.")
                 return SyncOutcome.Done
             }
-            retryAt = clock() + ((failure as? ApiException)?.retryAfterSeconds?.coerceIn(1, 86400) ?: 30) * 1000
+            backoff.failed(failure)
             return SyncOutcome.Retry
         }
     }

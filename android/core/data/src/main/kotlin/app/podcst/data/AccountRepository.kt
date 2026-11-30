@@ -58,7 +58,8 @@ class AccountRepository(
         if (session.user?.id != accountId) return
         state.value = account
         val server = account.preferences
-        if (server == null || pending) push(preferences.audioSettings().defaults)
+        if (server?.supported == false) synced = null
+        else if (server == null || pending) push(preferences.audioSettings().defaults)
         else {
             synced = server
             preferences.updateAudio { it.with(server) }

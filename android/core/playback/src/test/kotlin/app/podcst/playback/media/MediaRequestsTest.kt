@@ -6,6 +6,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.scheduler.Requirements
+import app.podcst.model.PlaybackRules
 import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -50,7 +51,8 @@ class MediaRequestsTest {
             .body(Buffer().write(body).asResponseBody(served.type.toMediaType(), if (served.declared) body.size.toLong() else -1))
             .build()
     }.build()
-    private val media = MediaStore(application, client, "2.4.1").also { it.downloadManager.requirements = Requirements(0) }
+    private val userAgent = PlaybackRules.userAgent("2.4.1", 417)
+    private val media = MediaStore(application, client, userAgent).also { it.downloadManager.requirements = Requirements(0) }
 
     @After
     fun close() {
@@ -65,7 +67,8 @@ class MediaRequestsTest {
         read("/audio.mp3")
         download("/audio.mp3")
         assertEquals(2, requests.size)
-        assertTrue(requests.all { it.header("User-Agent") == "Podcst/2.4.1 (+https://www.podcst.app; Android)" })
+        assertEquals("Podcst/2.4.1 (+https://www.podcst.app; Android; build 417)", userAgent)
+        assertTrue(requests.all { it.header("User-Agent") == userAgent })
     }
 
     @Test

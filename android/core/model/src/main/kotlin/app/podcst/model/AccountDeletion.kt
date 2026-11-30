@@ -19,25 +19,25 @@ data class DeletionPreparation(
     }
 }
 
+@Serializable(DeletionStatus.Wire::class)
+enum class DeletionStatus { pending, completed, unknown; internal object Wire : ClosedSet<DeletionStatus>("DeletionStatus", entries, unknown) }
+
 @Serializable
-data class DeletionOutcome(val status: String, val operationId: String? = null) {
-    fun validate() { require(status in setOf("pending", "completed", "unknown")) }
-}
+data class DeletionOutcome(val status: DeletionStatus, val operationId: String? = null)
 
 @Serializable
 data class AccountDeletion(
     val accountId: String,
     val preparation: DeletionPreparation? = null,
-    val outcome: String? = null,
+    val outcome: DeletionStatus? = null,
     val cleanup: Cleanup? = null,
 ) {
     @Serializable enum class Cleanup { Retire, Credentials, Media, Data, Complete }
 
     fun validate() {
         require(accountId.isNotEmpty())
-        require(outcome == null || outcome in setOf("pending", "completed", "unknown"))
-        require((outcome == "completed") == (cleanup != null))
+        require((outcome == DeletionStatus.completed) == (cleanup != null))
         require(outcome == null || preparation != null)
-        preparation?.validate(accountId, needsReceipt = outcome != "completed")
+        preparation?.validate(accountId, needsReceipt = outcome != DeletionStatus.completed)
     }
 }

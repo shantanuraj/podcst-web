@@ -6,6 +6,7 @@ import app.podcst.model.AudioSettings
 import app.podcst.network.testing.Call
 import app.podcst.network.testing.FakeServer
 import app.podcst.network.testing.Reply
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.plus
@@ -83,6 +84,42 @@ class AccountRepositoryTest {
         assertEquals("1.5", body["speed"].toString())
         assertEquals("true", body["volumeBoost"].toString())
         assertTrue(server.calls.none { it.path == "/api/account/preferences" && it != saved })
+    }
+
+    @Test
+    fun preferencesThisBuildCannotRepresentAreNeitherAdoptedNorOverwritten() = runTest {
+        val understood = ACCOUNT.replace("PREFERENCES", """{"speed":1.25,"volumeBoost":false,"trimSilence":true}""")
+        val later = File(System.getProperty("podcst.contracts"), "fixtures/future/account.json").readText()
+        var saved = understood
+        val server = FakeServer { call ->
+            when (call.path) {
+                "/api/auth/session" -> Reply(FakeServer.USER)
+                "/api/account" -> Reply(saved)
+                else -> Reply(call.body)
+            }
+        }
+        val session = SessionRepository(application, server.api)
+        val repository = AccountRepository(server.api, session, preferences)
+        repository.start(backgroundScope + UnconfinedTestDispatcher(testScheduler))
+        val synced = AudioOptions(1.25, AudioEffects(trimSilence = true))
+        session.restore()
+        preferences.audio.first { it.defaults == synced }
+
+        saved = later
+        session.restore()
+        assertEquals(3.0, repository.account.first { it?.preferences?.supported == false }!!.preferences!!.speed, 0.0)
+        assertEquals(synced, preferences.audioSettings().defaults)
+        val local = AudioOptions(1.5, AudioEffects(volumeBoost = true))
+        preferences.updateAudio { it.with(local) }
+        assertEquals(local, preferences.audio.first { it.defaults == local }.defaults)
+
+        saved = understood
+        session.restore()
+        preferences.audio.first { it.defaults == synced }
+        assertTrue(server.calls.none { it.path == "/api/account/preferences" })
+        preferences.updateAudio { it.with(AudioOptions(2.0)) }
+        server.awaitCall { it.path == "/api/account/preferences" }
+        assertEquals(listOf("2.0"), server.calls.filter { it.path == "/api/account/preferences" }.map { (Json.parseToJsonElement(it.body) as JsonObject)["speed"].toString() })
     }
 
     @Test

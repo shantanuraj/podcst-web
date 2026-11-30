@@ -20,6 +20,9 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
@@ -53,9 +56,13 @@ data class PasskeyChallenge(val requestJson: String, val flowId: String, interna
 class PodcstApi(
     private val client: OkHttpClient,
     private val cookies: SessionCookieStore,
+    private val userAgent: String,
     private val baseUrl: HttpUrl = PRODUCTION,
 ) {
     private val revision = AtomicLong()
+    private val refused = MutableStateFlow<String?>(null)
+
+    val updateRequired: StateFlow<String?> = refused.asStateFlow()
 
     val hasSession: Boolean get() = !cookies.read().isNullOrEmpty()
     val cacheNamespace: String get() = baseUrl.toString()
@@ -172,6 +179,7 @@ class PodcstApi(
         val cookie = cookies.read()
         clearSession()
         val request = Request.Builder().url(baseUrl.resolve("api/auth/logout")!!)
+            .header("User-Agent", userAgent)
             .header("X-Podcst-Client", "native")
             .post(ByteArray(0).toRequestBody())
             .apply { cookie?.let { header("Cookie", "session=$it") } }
@@ -270,8 +278,10 @@ class PodcstApi(
     ): T {
         check(!session || !deletionBlocked() || url.encodedPath.startsWith("/api/account/deletion") || url.encodedPath.startsWith("/api/auth/")) { "Account deletion is pending" }
         val token = revision.get()
+        val asked = "$method ${url.encodedPath}"
         val request = Request.Builder().url(url)
             .header("Accept", "application/json")
+            .header("User-Agent", userAgent)
             .header("X-Podcst-Client", "native")
             .method(method, body?.toString()?.toRequestBody(JSON))
             .apply { if (session) cookies.read()?.let { header("Cookie", "session=$it") } }
@@ -282,7 +292,9 @@ class PodcstApi(
             if (session) persistCookie(response)
             val text = response.body.string()
             val failure = if (!response.isSuccessful || response.code == 202) runCatching { json.decodeFromString<WireError>(text) }.getOrNull() else null
+            if (failure?.code == UPDATE_REQUIRED) refused.value = asked
             if (!response.isSuccessful || response.code == 202 && failure?.code == "content_pending") throw ApiException(response.code, failure?.message ?: response.message.ifEmpty { "HTTP ${response.code}" }, failure?.code, response.header("Retry-After")?.toLongOrNull(), failure?.freshness)
+            refused.compareAndSet(asked, null)
             try {
                 json.decodeFromString(strategy, text.ifEmpty { "{}" })
             } catch (failure: IllegalArgumentException) {
@@ -308,6 +320,7 @@ class PodcstApi(
     companion object {
         val PRODUCTION = "https://www.podcst.app/".toHttpUrl()
         private val JSON = "application/json".toMediaType()
+        private const val UPDATE_REQUIRED = "update_required"
         internal val json = Json {
             ignoreUnknownKeys = true
             explicitNulls = true

@@ -119,7 +119,7 @@ class LibraryRepositoryTest {
         scopes.switch("owner"); scopes.resumeSync("owner")
         val stale = "17adbd84-d0e4-4e2d-ad9f-b084efee3212"
         scopes.durable.installFollows("owner", StateSnapshot<StateFollowItem>(1, "owner", stale, StateRevision("25"), emptyList()))
-        scopes.durable.change("owner") { it.copy(followBlocked = "generation changed") }
+        scopes.durable.change("owner") { it.copy(followBlocked = RECOVERY_REQUIRED) }
         val server = FakeServer { call ->
             if (call.path == "/api/progress") Reply(json.encodeToString(StateSnapshot<StateProgressItem>(1, "owner", generation, StateRevision("0"), emptyList())))
             else if (call.query == "view=membership") Reply(json.encodeToString(StateSnapshot(1, "owner", generation, StateRevision("1"), listOf(StateFollowItem(StateID(guest.id.toString()), StateID("1"), null, StateAvailability.available)))))
@@ -131,6 +131,80 @@ class LibraryRepositoryTest {
         assertFalse(scopes.durable.status.value.blocked)
         assertNull(scopes.durable.status.value.error)
         assertTrue(server.calls.all { it.body.isEmpty() })
+    }
+
+    @Test fun followRefusalsAreRetriedUnlessTheServerFencesTheStream() = runTest {
+        scopes.switch("owner"); scopes.resumeSync("owner")
+        var now = 0L
+        var refusal: Reply? = null
+        var revision = 0L
+        val server = FakeServer { call ->
+            if (call.method == "POST") refusal ?: json.decodeFromString<StateBatch<StateFollowChange>>(call.body).let { batch ->
+                revision++
+                Reply(json.encodeToString(StateAcknowledgement(1, "owner", generation, batch.clientId, batch.sequence, StateRevision(revision.toString()), batch.changes.map { StateFollowResult(it.podcastId, StateResult.applied) })))
+            } else if (call.query == "view=membership") Reply(json.encodeToString(StateSnapshot(1, "owner", generation, StateRevision(revision.toString()), if (revision == 0L) emptyList() else listOf(StateFollowItem(StateID(guest.id.toString()), StateID(revision.toString()), null, StateAvailability.available)))))
+            else Reply("[]")
+        }
+        val library = LibraryRepository(server.api, scopes, CatalogRepository(server.api, scopes), clock = { now })
+        fun writes() = server.calls.filter { it.method == "POST" }.map { it.body }
+        scopes.durable.queueFollow("owner", StateFollowChange(StateID(guest.id.toString()), true))
+        val refusals = listOf(
+            Reply("""{"code":"update_required","message":"Update Podcst to keep using this app"}""", 426, retryAfter = 3600),
+            Reply("""{"code":"x-future","message":"Later"}""", 422),
+            Reply("""{"code":"invalid_request","message":"Invalid state changes"}""", 400),
+            Reply("""{"code":"request_forbidden","message":"Request not permitted"}""", 403),
+            Reply("""{"code":"not_found","message":"Missing"}""", 404),
+            Reply("""{"code":"request_too_large","message":"State request too large"}""", 413),
+        )
+        for (reply in refusals) {
+            refusal = reply
+            assertTrue(runCatching { library.poll() }.isFailure)
+            assertNull(scopes.durable.account("owner").followBlocked)
+            assertFalse(scopes.durable.status.value.blocked)
+            assertEquals(writes().first(), writes().last())
+            val sent = writes().size
+            now += 1_000
+            library.poll()
+            assertEquals(sent, writes().size)
+            now += 3_600_000
+        }
+        assertEquals("POST /api/subscriptions", server.api.updateRequired.value)
+        assertEquals(refusals.size, writes().size)
+
+        refusal = Reply("""{"code":"sequence_conflict","message":"State stream is blocked"}""", 409)
+        assertTrue(runCatching { library.poll() }.isFailure)
+        assertEquals("sequence_conflict", scopes.durable.account("owner").followBlocked)
+        val frozen = scopes.durable.account("owner").followFlight
+        assertNotNull(frozen)
+        now += 3_600_000
+        library.poll()
+        assertEquals(refusals.size + 1, writes().size)
+        assertEquals(frozen, scopes.durable.account("owner").followFlight)
+
+        scopes.durable.change("owner") { it.copy(followBlocked = null) }
+        refusal = null
+        library.poll()
+        assertEquals(List(refusals.size + 2) { writes().first() }, writes())
+        assertNull(server.api.updateRequired.value)
+        assertFalse(scopes.durable.account("owner").pending)
+        assertEquals(setOf(guest.id), scopes.durable.account("owner").followed())
+    }
+
+    @Test fun aResolutionStatusThisBuildDoesNotKnowNeverBecomesAFollow() = runTest {
+        val account = "3f9a6c2e8b1d4f7a0c5e9b2d6a8f1c3e7b4d0a92"
+        scopes.switch(account); scopes.resumeSync(account)
+        val now = 1_000L
+        val feeds = listOf("https://resolved.test/rss", "https://later.test/rss", "https://retry.test/rss")
+        val server = FakeServer { call ->
+            if (call.path.endsWith("resolve")) Reply(java.io.File(System.getProperty("podcst.contracts"), "fixtures/future/follow-resolution.json").readText())
+            else Reply(json.encodeToString(StateSnapshot<StateFollowItem>(1, account, generation, StateRevision("0"), emptyList())))
+        }
+        val library = LibraryRepository(server.api, scopes, CatalogRepository(server.api, scopes), clock = { now })
+        assertEquals(ImportResult(1, 2), library.import(feeds))
+        val state = scopes.durable.account(account)
+        assertEquals(listOf(StateFollowChange(StateID("910001"), true)), state.followQueued)
+        assertEquals(feeds.drop(1), state.importFeeds)
+        assertEquals(mapOf(feeds.last() to now + FeedLimits.RETRY_SECONDS * 1000L), state.importRetryAt)
     }
 
     @Test fun delayedImportResolutionCannotEnqueueOldIdentityAfterRecovery() = runTest {

@@ -26,8 +26,10 @@ class StarRepositoryTest {
     private val directory = File(RuntimeEnvironment.getApplication().noBackupFilesDir, UUID.randomUUID().toString()).apply { mkdirs() }
     private val file = File(directory, "stars.json")
     @After fun clean() { directory.deleteRecursively() }
+    private var now = 0L
     private fun TestScope.repository(remote: Remote = Remote(), account: String? = "owner", writer: ((ByteArray) -> Unit)? = null) =
-        StarRepository(file, remote, backgroundScope, account, io = UnconfinedTestDispatcher(testScheduler), write = writer).also { it.resumeSync(account) }
+        StarRepository(file, remote, backgroundScope, account, { now }, UnconfinedTestDispatcher(testScheduler), writer).also { it.resumeSync(account) }
+    private fun saved() = Json.decodeFromString<Map<String, StarScope>>(file.readText()).getValue(Scope.key("owner"))
     private fun seed(legacy: Boolean = false, ack: Boolean = false) {
         val scope = StarScope(listId = LIST, accountId = if (legacy) null else "owner", generation = if (legacy) null else GENERATION)
         scope.enqueue(1, ListChange.Operation.Add, 1, episode(1))
@@ -91,9 +93,10 @@ class StarRepositoryTest {
 
     @Test fun recoveryConflictPreservesLegacyRequestWithoutNewStreamOrGeneration() = runTest {
         seed(legacy = true)
-        val remote = Remote().apply { reject = 409 }
+        val remote = Remote().apply { reject = ApiException(409, "State reconciliation required", RECOVERY_REQUIRED) }
         val repository = repository(remote)
         repository.refresh()
+        assertEquals(RECOVERY_REQUIRED, saved().blocked)
         val bytes = file.readBytes()
         val restarted = repository(remote)
         restarted.refresh()
@@ -145,7 +148,7 @@ class StarRepositoryTest {
 
     @Test fun pendingSurvivesAccountRoundTripButOtherScopeDoesNotExposeMetadata() = runTest {
         seed()
-        val remote = Remote().apply { reject = 409 }
+        val remote = Remote().apply { reject = ApiException(409, "State stream is blocked", "sequence_conflict") }
         val stars = repository(remote)
         stars.refresh()
         stars.switchAccount("other", activate = false)
@@ -179,7 +182,7 @@ class StarRepositoryTest {
     }
 
     @Test fun idleBlockedStreamAdoptsRotatedGenerationWithoutUploading() = runTest {
-        val stale = StarScope(identityVersion = 2, sequence = 2, accountId = "owner", generation = "ca1593df-24f8-45fb-8b46-e9563a1ec1b2", listId = LIST, blocked = 409)
+        val stale = StarScope(identityVersion = 2, sequence = 2, accountId = "owner", generation = "ca1593df-24f8-45fb-8b46-e9563a1ec1b2", listId = LIST, blocked = "sequence_conflict")
         file.writeText(Json { encodeDefaults = true }.encodeToString(mapOf(Scope.key("owner") to stale)))
         val remote = Remote().apply { members = snapshot(listOf(19302, 19311), "2") }
         val stars = repository(remote)
@@ -207,6 +210,63 @@ class StarRepositoryTest {
         assertTrue(stars.status.value.pending)
         assertNotNull(stars.status.value.error)
         assertEquals(listOf(1L), stars.status.value.items.map { it.id })
+        assertEquals(RECOVERY_REQUIRED, saved().blocked)
+    }
+
+    @Test fun whatTheServerDidNotClearlyRefuseIsRetriedWithTheIdenticalBatchAndNeverFenced() = runTest {
+        seed()
+        val remote = Remote()
+        val stars = repository(remote)
+        val refusals = listOf(
+            ApiException(426, "Update Podcst to keep using this app", "update_required", 3600),
+            ApiException(422, "Later", "x-future"),
+            ApiException(403, "Request origin refused"),
+            ApiException(400, "Invalid list changes", "invalid_request"),
+            ApiException(403, "Request not permitted", "request_forbidden"),
+            ApiException(404, "Missing", "not_found"),
+            ApiException(413, "State request too large", "request_too_large"),
+            ApiException(200, "Invalid API response", "invalid_response"),
+            IllegalStateException("Acknowledgement does not match"),
+        )
+        for (refusal in refusals) {
+            remote.reject = refusal
+            val sent = remote.sent.size
+            stars.poll()
+            assertEquals(sent + 1, remote.sent.size)
+            assertNull(saved().blocked)
+            assertEquals(remote.sent.first(), saved().flight?.batch)
+            assertTrue(stars.status.value.pending)
+            now += 1_000
+            stars.poll()
+            assertEquals(sent + 1, remote.sent.size)
+            now += 3_600_000
+        }
+        remote.reject = null
+        stars.poll()
+        assertEquals(List(refusals.size + 1) { remote.sent.first() }, remote.sent)
+        assertFalse(stars.status.value.pending)
+        assertNull(stars.status.value.error)
+        assertEquals(listOf(1L), stars.status.value.items.map { it.id })
+    }
+
+    @Test fun everyFenceCodeStopsTheStreamAndAFencedStreamIsNotPolledForWork() = runTest {
+        for (code in listOf("sequence_conflict", RECOVERY_REQUIRED, "account_mismatch")) {
+            now = 0
+            file.delete()
+            seed()
+            val remote = Remote().apply { reject = ApiException(409, "Stop", code) }
+            val stars = repository(remote)
+            stars.refresh()
+            assertEquals(code, saved().blocked)
+            assertEquals(remote.sent.single(), saved().flight?.batch)
+            val reads = remote.reads
+            repeat(11) { now += 5_000; stars.poll() }
+            assertEquals(reads, remote.reads)
+            now += 5_000
+            stars.poll()
+            assertEquals(reads + 1, remote.reads)
+            assertEquals(1, remote.sent.size)
+        }
     }
 
     private class Remote : StarRemote {
@@ -214,19 +274,20 @@ class StarRepositoryTest {
         var generation = GENERATION
         var loseReply = false
         var failSnapshot = false
-        var reject: Int? = null
+        var reject: Exception? = null
+        var reads = 0
         var beforeChange: (suspend () -> Unit)? = null
         val sent = mutableListOf<ListBatch>()
         val legacy = mutableListOf<Boolean>()
         val ledger = mutableMapOf<Pair<String, String>, ListAcknowledgement>()
         override suspend fun accountId() = "owner"
-        override suspend fun lists() = AccountLists(1, "owner", generation, listOf(AccountEpisodeList(LIST, "starred", null, members.revision, members.items.size)))
+        override suspend fun lists(): AccountLists { reads++; return AccountLists(1, "owner", generation, listOf(AccountEpisodeList(LIST, "starred", null, members.revision, members.items.size))) }
         override suspend fun membership(id: String): ListSnapshot { if (failSnapshot) throw IOException("offline"); return members.copy(generation = generation) }
         override suspend fun episodes(id: String, cursor: String?) = ListEpisodePage(LIST, members.revision, members.items.map { ListEpisodeItem(it, episode(it.episodeId)) }, null, 1, "owner", generation)
         override suspend fun change(id: String, batch: ListBatch, accountId: String, generation: String, legacy: Boolean): ListAcknowledgement {
             sent += batch; this.legacy += legacy
             beforeChange?.invoke()
-            reject?.let { throw ApiException(it, "blocked") }
+            reject?.let { throw it }
             val key = batch.clientId to batch.sequence
             ledger[key]?.let { return it }
             val ids = members.items.mapTo(mutableSetOf()) { it.episodeId }

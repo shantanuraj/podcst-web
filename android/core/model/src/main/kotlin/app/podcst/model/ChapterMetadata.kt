@@ -2,8 +2,10 @@ package app.podcst.model
 
 import java.security.MessageDigest
 import kotlin.time.Duration
+import kotlinx.serialization.Serializable
 
-enum class ChapterSource { Embedded, ShowNotes, None }
+@Serializable(ChapterSource.Wire::class)
+enum class ChapterSource { Embedded, ShowNotes, None; internal object Wire : ClosedSet<ChapterSource>("ChapterSource", entries, None, { it.name.lowercase() }) }
 
 data class EpisodeChapters(val chapters: List<Chapter> = emptyList(), val source: ChapterSource = ChapterSource.None)
 

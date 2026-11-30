@@ -1,5 +1,9 @@
 package app.podcst
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -11,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
@@ -103,6 +108,7 @@ private fun Shell(graph: AppGraph) {
     val player: PlayerViewModel = viewModel { PlayerViewModel(graph.playback, graph.stars, graph.downloads, graph.progress, graph.library) }
     val playerState by player.state.collectAsStateWithLifecycle()
     val durableStatus by graph.scopes.durable.status.collectAsStateWithLifecycle()
+    val updateRequired by graph.api.updateRequired.collectAsStateWithLifecycle()
     val unresolved by graph.retained.count.collectAsStateWithLifecycle(0)
     val openPodcast: (Episode) -> Unit = { navigator.podcast(it.podcast) }
     val stop = {
@@ -140,6 +146,12 @@ private fun Shell(graph: AppGraph) {
             Navigation(navigator, typing) {
                 Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                     Column(Modifier.fillMaxSize()) {
+                        if (updateRequired != null) {
+                            Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.update_required), Modifier.weight(1f))
+                                androidx.compose.material3.TextButton(onClick = { context.openStore() }) { Text(stringResource(R.string.update)) }
+                            }
+                        }
                         if (unresolved > 0) {
                             androidx.compose.material3.TextButton(onClick = { graph.scope.launch { runCatching { graph.retained.resolve() } } }) {
                                 Text("$unresolved local items need identity verification — Resolve")
@@ -241,6 +253,11 @@ private fun Shell(graph: AppGraph) {
             if (navigator.signIn) SignIn(graph, onDismiss = { navigator.signIn = false })
         }
     }
+}
+
+private fun Context.openStore() {
+    fun open(link: String) = startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    try { open("market://details?id=$packageName") } catch (_: ActivityNotFoundException) { open("https://play.google.com/store/apps/details?id=$packageName") }
 }
 
 @Composable

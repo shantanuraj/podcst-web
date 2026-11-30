@@ -6,11 +6,13 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class AccountEpisodeList(val id: String, val kind: String, val name: String?, val revision: String, val itemCount: Int)
 
-@Serializable
-enum class ListAvailability {
-    @SerialName("available") Available,
-    @SerialName("content_missing") ContentMissing,
-    @SerialName("unavailable") Unavailable,
+@Serializable(ListAvailability.Wire::class)
+enum class ListAvailability(private val wire: String) {
+    Available("available"),
+    ContentMissing("content_missing"),
+    Unavailable("unavailable");
+
+    internal object Wire : ClosedSet<ListAvailability>("ListAvailability", entries, Unavailable, { it.wire })
 }
 
 @Serializable
@@ -37,11 +39,13 @@ data class ListBatch(val clientId: String, val sequence: String, val changes: Li
 
 @Serializable
 data class ListChangeResult(val episodeId: Long, val status: Status) {
-    @Serializable
-    enum class Status {
-        @SerialName("applied") Applied,
-        @SerialName("unchanged") Unchanged,
-        @SerialName("not_found") NotFound,
+    @Serializable(Status.Wire::class)
+    enum class Status(private val wire: String) {
+        Applied("applied"),
+        Unchanged("unchanged"),
+        NotFound("not_found");
+
+        internal object Wire : ClosedSet<Status>("ListChangeResult.Status", entries, Unchanged, { it.wire })
     }
 }
 

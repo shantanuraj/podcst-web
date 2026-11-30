@@ -7,6 +7,7 @@ import app.podcst.artwork.ArtworkStore
 import app.podcst.data.AccountChange
 import app.podcst.data.AccountRepository
 import app.podcst.data.CatalogRepository
+import app.podcst.data.ForegroundSync
 import app.podcst.data.LibraryRepository
 import app.podcst.data.Preferences
 import app.podcst.data.ProgressRepository
@@ -17,6 +18,7 @@ import app.podcst.data.SessionRepository
 import app.podcst.data.StarRepository
 import app.podcst.data.starRemote
 import app.podcst.data.WorkManagerScheduler
+import app.podcst.model.PlaybackRules
 import app.podcst.network.PodcstApi
 import app.podcst.playback.ClipPreview
 import app.podcst.playback.PlaybackCoordinator
@@ -43,7 +45,8 @@ class AppGraph(application: Application) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
-    val api = PodcstApi(client, SecureStore(application, "session"))
+    private val userAgent = PlaybackRules.userAgent(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    val api = PodcstApi(client, SecureStore(application, "session"), userAgent)
     val preferences = Preferences(application)
     val session = SessionRepository(application, api)
     val deletion = app.podcst.data.AccountDeletionRepository(application, api, session)
@@ -56,7 +59,8 @@ class AppGraph(application: Application) {
     val progress = ProgressRepository(api, scopes, scheduler)
     val recovery = app.podcst.data.StateRecovery(api, scopes)
     val stars = StarRepository(File(application.noBackupFilesDir, "episode-lists.json"), api.starRemote(), scope, session.user?.id)
-    val media = MediaStore(application, client, BuildConfig.VERSION_NAME)
+    val foreground = ForegroundSync(stars, progress, library)
+    val media = MediaStore(application, client, userAgent)
     val downloads = Downloads(application, media, DownloadsService::class.java, scope)
     val artwork = ArtworkStore(application, client, scopes.current.value.key)
     val playback = PlaybackCoordinator(
@@ -112,10 +116,10 @@ class AppGraph(application: Application) {
             scopes.resumeSync(account)
             stars.resumeSync(account)
             playback.resumeAccountWork()
-            scope.launch { progress.sync(); runCatching { library.refresh() } }
+            scope.launch { foreground.refresh() }
         }
         application.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { scope.launch { deletion.resume(); stars.refresh(); progress.sync(); runCatching { library.refresh() } } }
+            override fun onAvailable(network: Network) { scope.launch { deletion.resume(); foreground.refresh() } }
         })
         session.accountChange = AccountChange { accountId ->
             stars.suspendSync()

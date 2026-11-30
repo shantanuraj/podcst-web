@@ -27,7 +27,22 @@ class PlaybackRulesTest {
     }
 
     @Test
-    fun userAgentNamesTheVersionAndPlatform() {
-        assertEquals("Podcst/2.4.1 (+https://www.podcst.app; Android)", PlaybackRules.userAgent("2.4.1"))
+    fun userAgentNamesTheVersionPlatformAndBuild() {
+        val template = rules.getValue("client").jsonObject.getValue("userAgent").string
+        assertEquals(template.replace("{version}", "2.4.1").replace("{platform}", "Android").replace("{build}", "417"), PlaybackRules.userAgent("2.4.1", 417))
+        assertEquals("Podcst/2.4.1 (+https://www.podcst.app; Android; build 417)", PlaybackRules.userAgent("2.4.1", 417))
+    }
+
+    @Test
+    fun syncCadenceFollowsTheContract() {
+        val sync = rules.getValue("sync").jsonObject
+        val retry = sync.getValue("retry").jsonObject
+        fun seconds(section: kotlinx.serialization.json.JsonObject, key: String) = section.getValue(key).jsonPrimitive.long.seconds
+        assertEquals(seconds(sync, "foregroundTickSeconds"), SyncRules.foregroundTick)
+        assertEquals(seconds(sync, "idleRefreshSeconds"), SyncRules.idleRefresh)
+        assertEquals(seconds(sync, "libraryRefreshSeconds"), SyncRules.libraryRefresh)
+        assertEquals(seconds(retry, "initialSeconds"), SyncRules.retryInitial)
+        assertEquals(seconds(retry, "maximumSeconds"), SyncRules.retryMaximum)
+        assertEquals(seconds(retry, "adviceLimitSeconds"), SyncRules.retryAdviceLimit)
     }
 }

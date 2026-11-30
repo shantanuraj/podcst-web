@@ -24,7 +24,7 @@ class EpisodeChaptersTest {
         MockWebServer().use { server ->
             server.start()
             val cookies = MemoryCookies()
-            val api = PodcstApi(OkHttpClient(), cookies, server.url("/"))
+            val api = PodcstApi(OkHttpClient(), cookies, USER_AGENT, server.url("/"))
             for (session in listOf(null, "current")) {
                 if (session != null) cookies.write(session)
                 server.enqueue(MockResponse.Builder().body(response).build())
@@ -43,7 +43,7 @@ class EpisodeChaptersTest {
     @Test fun privateGuestAndDeletingAccountsCannotFetchChapters() = runTest {
         MockWebServer().use { server ->
             server.start()
-            val api = PodcstApi(OkHttpClient(), MemoryCookies(), server.url("/"))
+            val api = PodcstApi(OkHttpClient(), MemoryCookies(), USER_AGENT, server.url("/"))
             assertTrue(runCatching { api.episodeChapters(episode.copy(isPrivate = true)) }.exceptionOrNull() is CancellationException)
             api.deletionBlocked = { true }
             assertTrue(runCatching { api.episodeChapters(episode) }.exceptionOrNull() is IllegalStateException)
@@ -56,7 +56,7 @@ class EpisodeChaptersTest {
         MockWebServer().use { server ->
             server.start()
             val cookies = MemoryCookies().apply { write("old") }
-            val api = PodcstApi(OkHttpClient(), cookies, server.url("/"))
+            val api = PodcstApi(OkHttpClient(), cookies, USER_AGENT, server.url("/"))
             server.enqueue(MockResponse.Builder().body(response).headersDelay(250, TimeUnit.MILLISECONDS).addHeader("Set-Cookie", "session=stale; Path=/").build())
             val pending = async { runCatching { api.episodeChapters(episode) } }
             withContext(Dispatchers.IO) { server.takeRequest() }
@@ -68,9 +68,14 @@ class EpisodeChaptersTest {
 
     @Test fun malformedTimelinesAreRejectedBeforeTheyReachTheScreen() {
         for (entries in listOf(emptyList(), listOf(WireChapter("One", 0.0)), listOf(WireChapter("One", 0.0), WireChapter("Two", 0.0)), listOf(WireChapter("One", -1.0), WireChapter("Two", 1.0)), listOf(WireChapter("One", 0.0), WireChapter("Two", Double.NaN)))) {
-            assertTrue(runCatching { WireEpisodeChapters(entries, WireChapterSource.Embedded).domain() }.isFailure)
+            assertTrue(runCatching { WireEpisodeChapters(entries, ChapterSource.Embedded).domain() }.isFailure)
         }
-        assertTrue(runCatching { WireEpisodeChapters(listOf(WireChapter("One", 0.0)), WireChapterSource.None).domain() }.isFailure)
-        assertEquals(ChapterSource.None, WireEpisodeChapters(emptyList(), WireChapterSource.None).domain().source)
+        assertEquals(ChapterSource.None, WireEpisodeChapters(emptyList(), ChapterSource.None).domain().source)
+    }
+
+    @Test fun aSourceThisBuildDoesNotKnowReadsAsNoChapters() {
+        val later = PodcstApi.json.decodeFromString<WireEpisodeChapters>(response.replace("shownotes", "x-future")).domain()
+        assertEquals(ChapterSource.None, later.source)
+        assertTrue(later.chapters.isEmpty())
     }
 }

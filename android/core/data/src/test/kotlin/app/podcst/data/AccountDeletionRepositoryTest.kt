@@ -2,6 +2,7 @@ package app.podcst.data
 
 import app.podcst.model.AccountDeletion
 import app.podcst.model.DeletionPreparation
+import app.podcst.model.DeletionStatus
 import app.podcst.network.testing.FakeServer
 import app.podcst.network.testing.Reply
 import java.io.File
@@ -34,8 +35,10 @@ class AccountDeletionRepositoryTest {
 
     @Test fun lostResponseSurvivesRestartAndCleansOnlyAfterConfirmation() = runTest {
         var checking = "statusUnknown"
+        var later = false
         val server = FakeServer { call -> when {
             call.path == "/api/auth/session" -> Reply(FakeServer.USER)
+            call.path.endsWith("/status") && later -> Reply(File(System.getProperty("podcst.contracts"), "fixtures/future/deletion-status.json").readText(), 202)
             call.path.endsWith("/status") -> Reply(fixtures.getValue(checking).toString())
             call.body.contains("confirmed") -> Reply("{}", 503)
             else -> Reply(preparation)
@@ -48,13 +51,18 @@ class AccountDeletionRepositoryTest {
         deletion.clean = { _, step -> steps += step }
         awaitPrepare(deletion)
         deletion.submit("u1", "123456")
-        assertEquals("unknown", deletion.records.value.single().outcome)
+        assertEquals(DeletionStatus.unknown, deletion.records.value.single().outcome)
         assertTrue(steps.isEmpty())
         assertFalse(file.readText().contains("123456"))
         val restarted = AccountDeletionRepository(application, server.api, session)
         restarted.clean = { account, step -> assertEquals("u1", account); steps += step }
         restarted.resume()
         assertTrue(steps.isEmpty())
+        later = true
+        restarted.resume()
+        assertEquals(DeletionStatus.unknown, restarted.records.value.single().outcome)
+        assertTrue(steps.isEmpty())
+        later = false
         checking = "statusCompleted"
         restarted.resume()
         assertEquals(AccountDeletion.Cleanup.Complete, restarted.records.value.single().cleanup)
@@ -77,7 +85,7 @@ class AccountDeletionRepositoryTest {
         deletion.clean = { _, step -> check(step != AccountDeletion.Cleanup.Media) { "Storage failure" } }
         awaitPrepare(deletion)
         deletion.submit("u1", "123456")
-        assertEquals("completed", deletion.records.value.single().outcome)
+        assertEquals(DeletionStatus.completed, deletion.records.value.single().outcome)
         assertEquals(AccountDeletion.Cleanup.Media, deletion.records.value.single().cleanup)
         val retried = mutableListOf<AccountDeletion.Cleanup>()
         val restarted = AccountDeletionRepository(application, server.api, session)
@@ -107,7 +115,7 @@ class AccountDeletionRepositoryTest {
         status = 401
         deletion.submit("u1", "123456")
         deletion.cancel("u1")
-        assertEquals("unknown", deletion.records.value.single().outcome)
+        assertEquals(DeletionStatus.unknown, deletion.records.value.single().outcome)
     }
 
     @Test fun corruptDeletionFileIsPreservedAndBlocksAccountWork() = runTest {
@@ -149,7 +157,7 @@ class AccountDeletionRepositoryTest {
         deletion.submit("u1", "123456")
         refusePreparation = true
         deletion.prepare("u1")
-        assertEquals("unknown", deletion.records.value.single().outcome)
+        assertEquals(DeletionStatus.unknown, deletion.records.value.single().outcome)
         refusePreparation = false
         awaitPrepare(deletion)
         assertNull(deletion.records.value.single().outcome)

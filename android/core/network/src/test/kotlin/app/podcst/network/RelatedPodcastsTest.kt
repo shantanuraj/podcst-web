@@ -15,7 +15,7 @@ class RelatedPodcastsTest {
         MockWebServer().use { server ->
             server.start()
             val cookies = MemoryCookies().apply { write("current") }
-            val api = PodcstApi(OkHttpClient(), cookies, server.url("/"))
+            val api = PodcstApi(OkHttpClient(), cookies, USER_AGENT, server.url("/"))
             server.enqueue(MockResponse.Builder().body("""[{"id":"42","itunes_id":"1234","title":"Related show","author":"Publisher","cover":"https://example.test/art.jpg","count":17}]""")
                 .addHeader("Set-Cookie", "session=unrelated; Path=/").build())
 
@@ -36,7 +36,7 @@ class RelatedPodcastsTest {
     @Test fun privateAndUnresolvedPodcastsNeverRequestRecommendations() = runTest {
         MockWebServer().use { server ->
             server.start()
-            val api = PodcstApi(OkHttpClient(), MemoryCookies(), server.url("/"))
+            val api = PodcstApi(OkHttpClient(), MemoryCookies(), USER_AGENT, server.url("/"))
             assertTrue(api.related(podcast.copy(isPrivate = true), "us").isEmpty())
             assertTrue(api.related(podcast.copy(id = null), "us").isEmpty())
             assertTrue(api.related(podcast.copy(id = 0), "us").isEmpty())
@@ -48,7 +48,7 @@ class RelatedPodcastsTest {
     @Test fun emptyResultsAreValidAndFailuresRemainSeparateFromPodcastLoading() = runTest {
         MockWebServer().use { server ->
             server.start()
-            val api = PodcstApi(OkHttpClient(), MemoryCookies(), server.url("/"))
+            val api = PodcstApi(OkHttpClient(), MemoryCookies(), USER_AGENT, server.url("/"))
             server.enqueue(MockResponse.Builder().body("[]").build())
             assertTrue(api.related(podcast, "us").isEmpty())
             server.enqueue(MockResponse.Builder().code(404).body("""{"message":"Podcast unavailable"}""").build())

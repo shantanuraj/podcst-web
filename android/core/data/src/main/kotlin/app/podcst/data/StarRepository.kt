@@ -10,7 +10,7 @@ import app.podcst.model.ListBatch
 import app.podcst.model.ListChange
 import app.podcst.model.ListEpisodePage
 import app.podcst.model.ListSnapshot
-import app.podcst.network.ApiException
+import app.podcst.model.SyncRules
 import app.podcst.network.PodcstApi
 import java.io.File
 import java.io.IOException
@@ -74,16 +74,15 @@ class StarRepository(
     private val generation = AtomicLong()
     private var readable = true
     @Volatile private var authenticationPaused = accountId != null
-    private var root: Map<String, StarScope> = try {
+    @Volatile private var root: Map<String, StarScope> = try {
         if (file.exists() || File(file.path + ".bak").exists()) decode(this.file.readFully()) else emptyMap()
     } catch (_: Exception) { readable = false; emptyMap() }
     private val state = MutableStateFlow(StarsState(accountId, ready = readable && accountId == null, error = if (readable) null else "Starred episodes on this device couldn’t be opened. Nothing has been removed."))
     val status = state.asStateFlow()
     val starred = status.map { state -> state.items.mapNotNull { it.episode } }.distinctUntilChanged()
     val episodeIds = status.map { state -> state.items.map { it.id }.toSet() }.distinctUntilChanged()
-    private var nextAttempt = 0L
+    private val backoff = Backoff(clock)
     private var lastSync = 0L
-    private var attempts = 0
 
     init { publish(generation.get(), accountId, root[Scope.key(accountId)] ?: StarScope(identityVersion = 2)) }
 
@@ -146,7 +145,7 @@ class StarRepository(
             }
         }
         authenticationPaused = !activate
-        nextAttempt = 0
+        backoff.reset()
     }
 
     suspend fun checkpoint() = withContext(io) { mutex.withLock { check(readable) } }
@@ -161,15 +160,18 @@ class StarRepository(
         }
     }
 
-    suspend fun poll() { if (state.value.pending || clock() - lastSync >= 60_000) refresh() }
+    suspend fun poll() {
+        val fenced = root[Scope.key(state.value.accountId)]?.blocked != null
+        if (state.value.pending && !fenced || clock() - lastSync >= SyncRules.idleRefresh.inWholeMilliseconds) refresh()
+    }
 
     suspend fun retry() {
-        nextAttempt = 0
+        backoff.reset()
         refresh()
     }
 
     suspend fun refresh() {
-        if (authenticationPaused || !readable || clock() < nextAttempt || !sender.tryLock()) return
+        if (authenticationPaused || !readable || backoff.waiting || !sender.tryLock()) return
         val token = generation.get()
         val account = state.value.accountId
         try {
@@ -192,29 +194,27 @@ class StarRepository(
             validateStateScope(envelope.protocol, envelope.accountId, envelope.generation, account)
             rewrite(token) { adoptGeneration(it, account, envelope.generation) }
             var current = change(token, account) {}
-            if (current.blocked != null) return
-            validateStateScope(envelope.protocol, envelope.accountId, envelope.generation, account, current.generation)
-            current = change(token, account) {
-                it.accountId = account
-                it.generation = envelope.generation
-                if (it.identityVersion == 1 && it.queued.any { queued -> queued.change.episodeId > 9_007_199_254_740_991L }) it.blocked = 409
-                if (it.listId == null) it.listId = envelope.lists.first { list -> list.kind == "starred" }.id
+            if (current.blocked == null) {
+                if (current.generation != null && current.generation != envelope.generation) throw StateFence()
+                current = change(token, account) {
+                    it.accountId = account
+                    it.generation = envelope.generation
+                    if (it.identityVersion == 1 && it.queued.any { queued -> queued.change.episodeId > 9_007_199_254_740_991L }) it.blocked = UNRESOLVED_IDENTITY
+                    if (it.listId == null) it.listId = envelope.lists.first { list -> list.kind == "starred" }.id
+                }
             }
-            if (current.blocked != null) return
+            if (current.blocked != null) {
+                lastSync = clock()
+                return
+            }
             val id = checkNotNull(current.listId)
             do {
                 checkCurrent(token)
                 current = change(token, account) { it.freeze() }
                 current.flight?.takeIf { it.legacy || it.acknowledgement == null }?.let { flight ->
-                    try {
-                        val ack = remote.change(id, flight.batch, account, checkNotNull(current.generation), flight.legacy)
-                        checkCurrent(token)
-                        change(token, account) { it.acknowledge(ack) }
-                    } catch (failure: ApiException) {
-                        checkCurrent(token)
-                        if (failure.status in listOf(400, 403, 404, 409, 413, 426)) change(token, account) { it.blocked = failure.status }
-                        throw failure
-                    }
+                    val ack = remote.change(id, flight.batch, account, checkNotNull(current.generation), flight.legacy)
+                    checkCurrent(token)
+                    change(token, account) { it.acknowledge(ack) }
                 }
                 checkCurrent(token)
                 val snapshot = remote.membership(id)
@@ -231,21 +231,18 @@ class StarRepository(
                 cursor = page.nextCursor
                 check(cursor == null || cursors.add(cursor))
             } while (cursor != null)
-            attempts = 0
-            nextAttempt = 0
+            backoff.reset()
             lastSync = clock()
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if (generation.get() == token) {
-                if (failure is IllegalArgumentException || failure is IllegalStateException || failure is ApiException && failure.code == "invalid_response") {
-                    runCatching { change(token, account) { it.blocked = 409 } }
-                }
-                if (failure is ApiException && failure.status in listOf(401, 403)) {
+                failure.fence?.let { code -> runCatching { change(token, account) { it.blocked = code } } }
+                if (failure.unauthenticated) {
                     authenticationPaused = true
                     view(token) { it.copy(ready = false, items = emptyList()) }
                     runCatching { change(token, account) { it.episodes = emptyMap(); it.snapshot = null } }
                 }
-                nextAttempt = clock() + ((failure as? ApiException)?.retryAfterSeconds?.coerceIn(1, 86400)?.times(1000) ?: minOf(60_000L, 1000L shl minOf(attempts++, 6)))
+                backoff.failed(failure)
                 view(token) { it.copy(error = it.error ?: "Couldn’t sync starred episodes. Your changes are saved on this device.".takeIf { _ -> it.pending }) }
             }
         } finally { sender.unlock() }

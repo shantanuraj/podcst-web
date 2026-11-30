@@ -43,7 +43,7 @@ class StateRecoveryTest {
             durable.freezeProgress("owner")
             durable.queueFollow("owner", StateFollowChange(id, false))
         }
-        durable.change("owner") { it.copy(progressBlocked = "stale generation", followBlocked = "stale generation", importFeeds = listOf("https://example.test/rss"), importRetryAt = mapOf("https://example.test/rss" to 123L)) }
+        durable.change("owner") { it.copy(progressBlocked = RECOVERY_REQUIRED, followBlocked = RECOVERY_REQUIRED, importFeeds = listOf("https://example.test/rss"), importRetryAt = mapOf("https://example.test/rss" to 123L)) }
     }
     private fun server() = FakeServer { call -> Reply(if (call.path == "/api/progress") json.encodeToString(progress) else json.encodeToString(follows)) }
     @After fun clean() { scopes.close(); PodcstDatabase.delete(application, Scope.key("owner")); file.delete() }
